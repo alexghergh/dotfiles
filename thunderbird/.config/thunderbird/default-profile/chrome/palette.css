@@ -1,0 +1,161 @@
+/* Primary theme (https://github.com/primary-theme/obsidian), adapted for Thunderbird supernova;
+   the shared desktop palette, with each color's role in palette/README.md */
+:root {
+  /* Primary's creams, a little more saturated than its own light mode; close
+     enough to white to sit next to white mail bodies and the mini calendar */
+  --cream-0: #f8f1e5; /* message list, body */
+  --cream-1: #f3e9da; /* folder pane */
+  --cream-2: #eddfcc; /* title bar, tab bar, spaces toolbar */
+  --cream-3: #f0e4d4;
+  --cream-4: #e9dac6;
+  --cream-5: #e5d4bb;
+  /* Primary's browns */
+  --brown-text: #432e14;
+  --brown-1: #655134;
+  --brown-2: #836b49;
+  --brown-faint: #b79d7b;
+  --brown-tan: #9d8062;
+  /* Primary's color steps; 10 (palest) as fills, 20 and 30 as accents, 40 (deepest) as text */
+  --orange-10: #e3985f;
+  --orange-20: #eb7d42;
+  --orange-30: #d75c28;
+  --yellow-10: #e7c56f;
+  --orange-40: #af3704;
+  --yellow-40: #b67a02;
+  --red-30: #bf3f36;
+  --yellow-30: #d79719;
+  --green-30: #329562;
+  --green-40: #1a7a4f;
+  --blue-30: #22729b;
+  --purple-20: #9f72bb;
+  --purple-30: #744596;
+
+  --layout-background-0: var(--cream-0) !important;
+  --layout-background-1: var(--cream-1) !important;
+  --layout-background-2: var(--cream-3) !important;
+  --layout-background-3: var(--cream-4) !important;
+  --layout-background-4: var(--cream-5) !important;
+  --layout-color-0: var(--brown-text) !important;
+  --layout-color-1: var(--brown-1) !important;
+  --layout-color-2: var(--brown-2) !important;
+  --layout-color-3: var(--brown-faint) !important;
+  --layout-border-0: #e3d4bf !important;
+  --layout-border-1: #cfb696 !important;
+  --layout-border-2: var(--brown-tan) !important;
+  /* the accent; Thunderbird also draws icons, focus outlines, the active tab
+     line and checkboxes in it, so it has to stay a real orange */
+  --selected-item-color: var(--orange-20) !important;
+  --selected-item-text-color: var(--brown-text) !important;
+  /* selected list rows and the New Message button: a wash of pale orange */
+  --listbox-focused-selected-bg: color-mix(in srgb, var(--orange-10) 45%, var(--cream-0)) !important;
+  --button-primary-background-color: color-mix(in srgb, var(--orange-10) 45%, var(--cream-0)) !important;
+  --button-primary-hover-background-color: color-mix(in srgb, var(--orange-10) 60%, var(--cream-0)) !important;
+  --button-primary-active-background-color: color-mix(in srgb, var(--orange-10) 75%, var(--cream-0)) !important;
+  --button-primary-border-color: color-mix(in srgb, var(--orange-10) 80%, var(--brown-text)) !important;
+
+  /* the window buttons in the title bar otherwise take the KDE color scheme's
+     title bar colors (-moz-headerbar, -moz-headerbartext) */
+  --toolbox-background-color: var(--cream-2) !important;
+  --toolbox-background-color-inactive: var(--cream-2) !important;
+  --toolbox-text-color: var(--brown-text) !important;
+  --toolbox-text-color-inactive: var(--brown-2) !important;
+  --tabs-toolbar-background-color: transparent !important;
+  --spaces-bg-color: var(--cream-2) !important;
+
+  /* folders and subjects with new mail, blue by default */
+  --new-folder-color: var(--orange-40) !important;
+  --new-subject-color: var(--orange-40) !important;
+  --new-color: var(--orange-40) !important;
+
+  /* folder icons, one hue per kind of folder, as Obsidian's rainbow folders do;
+     a color picked for a folder in its properties still wins */
+  --folder-color-inbox: var(--orange-30) !important;
+  --folder-color-draft: var(--purple-30) !important;
+  --folder-color-sent: var(--green-30) !important;
+  --folder-color-archive: var(--blue-30) !important;
+  --folder-color-spam: var(--red-30) !important;
+  --folder-color-trash: var(--brown-2) !important;
+  --folder-color-template: var(--brown-tan) !important;
+  --folder-color-newsletter: var(--purple-20) !important;
+  --folder-color-rss: var(--orange-20) !important;
+  --folder-color-folder-rss: var(--orange-20) !important;
+  --folder-color-outbox: var(--green-40) !important;
+  --folder-color-folder: var(--yellow-30) !important;
+  --folder-color-folder-filter: var(--purple-20) !important;
+  --folder-color-warning: var(--red-30) !important;
+
+  /* folder pane: badges, hovered and unfocused-selected rows (gray and blue by default) */
+  --folderpane-unread-count-background: var(--brown-tan) !important;
+  --folderpane-unread-count-text: var(--cream-0) !important;
+  --folderpane-total-count-background: var(--cream-4) !important;
+  --folderpane-total-count-text: var(--brown-1) !important;
+  --folderpane-unread-new-count-background: var(--orange-30) !important;
+  --treeitem-background-active: color-mix(in srgb, var(--orange-10) 45%, var(--cream-0)) !important;
+  --treeitem-background-selected: var(--cream-5) !important;
+  --treeitem-background-hover: var(--cream-4) !important;
+
+  /* other lists: unfocused selection and column header hover (gray by default) */
+  --listbox-selected-bg: var(--cream-5) !important;
+  --tree-view-header-hover-bg: var(--cream-4) !important;
+  --tree-view-header-hover-active-bg: var(--cream-5) !important;
+
+  /* links in dialogs and settings (blue by default) */
+  --link-color: var(--orange-40) !important;
+  --link-color-active: var(--orange-30) !important;
+  --button-link-text-color: var(--orange-40) !important;
+  --button-link-active-text-color: var(--orange-30) !important;
+
+  --chrome-content-separator-color: #e3d4bf !important;
+  --search-bar-border-color: #cfb696 !important;
+
+  /* the neutral surfaces of dialogs, settings and the account hub (white and gray by default) */
+  --color-surface-base-light: var(--cream-0) !important;
+  --color-surface-raised-light: var(--cream-0) !important;
+  --color-surface-subtle-light: var(--cream-1) !important;
+  --color-surface-lower-light: var(--cream-1) !important;
+  --color-surface-deep-light: var(--cream-5) !important;
+  --color-surface-border-light: #e3d4bf !important;
+}
+
+/* a selected folder whose collapsed subfolders hold unread mail: a solid
+   orange badge, instead of Thunderbird's outlined one in the text color */
+li.selected.unread.children.collapsed > .container > .unread-count {
+  color: var(--cream-0) !important;
+  background-color: var(--orange-30) !important;
+  border-color: var(--orange-30) !important;
+}
+
+/* the mini calendar sets its colors on its own element (gray, and blue-gray
+   week numbers and today by default) */
+calendar-minimonth {
+  --mmMainBackground: var(--cream-0) !important;
+  --mmMainBorderColor: #e3d4bf !important;
+  --mmBoxBackground: var(--cream-3) !important;
+  --mmBoxBorderColor: var(--cream-3) !important;
+  --mmBoxItemColor: var(--cream-5) !important;
+  --mmDayColor: var(--brown-text) !important;
+  --mmDayOtherColor: var(--brown-faint) !important;
+  --mmDayWeekColor: var(--brown-tan) !important;
+  --mmDayTodayColor: var(--brown-text) !important;
+  --mmDayTodayBackground: color-mix(in srgb, var(--yellow-10) 35%, transparent) !important;
+  --mmDaySelectedColor: var(--brown-text) !important;
+}
+
+/* the title bar and tab bar; Thunderbird paints this element in the KDE title
+   bar colors directly, not through a variable (messenger.css) */
+#navigation-toolbox,
+#navigation-toolbox:-moz-window-inactive {
+  background-color: var(--cream-2) !important;
+  color: var(--brown-text) !important;
+}
+
+/* the unread dot (green by default) and the new-mail star (yellow and amber);
+   Thunderbird sets these on each row, so :root can't override them */
+#threadTree .card-layout[data-properties~="unread"] {
+  --read-status-fill: var(--orange-10) !important;
+  --read-status-stroke: color-mix(in srgb, var(--orange-10) 70%, var(--brown-text)) !important;
+}
+#threadTree .card-layout[data-properties~="unread"][data-properties~="new"] {
+  --read-status-fill: var(--yellow-10) !important;
+  --read-status-stroke: var(--yellow-40) !important;
+}
