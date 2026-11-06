@@ -1,0 +1,44 @@
+{
+  "name": "Primary, warm light",
+  "source": "https://github.com/primary-theme/obsidian (light mode), creams made more saturated",
+  "background": {
+    "page": "#faf4ea",
+    "sidebar": "#f5ecdf",
+    "bar": "#eddfcc",
+    "subtle": "#f0e4d4",
+    "hover": "#e9dac6",
+    "selected-unfocused": "#e5d4bb"
+  },
+  "border": {
+    "light": "#e3d4bf",
+    "medium": "#cfb696",
+    "strong": "#9d8062"
+  },
+  "text": {
+    "normal": "#432e14",
+    "secondary": "#655134",
+    "muted": "#7b6242",
+    "dim": "#836b49",
+    "faint": "#b79d7b"
+  },
+  "accent": {
+    "color": "#eb7d42",
+    "solid": "#d75c28",
+    "text": "#af3704",
+    "selection": "color-mix(in srgb, #e3985f 45%, #faf4ea)"
+  },
+  "markers": {
+    "unread": "#e3985f",
+    "new": "#e7c56f",
+    "new-outline": "#b67a02"
+  },
+  "hues": {
+    "red":    { "10": "#d9746d", "20": "#df453a", "30": "#bf3f36", "40": "#9a2219" },
+    "orange": { "10": "#e3985f", "20": "#eb7d42", "30": "#d75c28", "40": "#af3704" },
+    "yellow": { "10": "#e7c56f", "20": "#ecb936", "30": "#d79719", "40": "#b67a02" },
+    "green":  { "10": "#8bc1a4", "20": "#3eb174", "30": "#329562", "40": "#1a7a4f" },
+    "blue":   { "10": "#63a2bb", "20": "#2a90cb", "30": "#22729b", "40": "#0a4976" },
+    "purple": { "10": "#cba7dc", "20": "#9f72bb", "30": "#744596", "40": "#441782" }
+  },
+  "category-cycle": ["red", "orange", "yellow", "green", "blue", "purple"]
+}
