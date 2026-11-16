@@ -6,9 +6,15 @@ minutes and hands them to the window in Notch.qml. When a fetch starts failing
 in a new way, it also sends one desktop notification; the card in the window
 keeps showing the reason until a fetch succeeds again.
 
+Each successful fetch also adds one point (time, percent used) per window to
+`~/.local/state/agent-notch/history.json`, for the usage chart in the card.
+Points from before a window's current start are dropped, so the file only
+holds the windows as they are now.
+
 Started at login by the agent-notch systemd user service.
 """
 
+import json
 import signal
 import subprocess
 import sys
@@ -25,6 +31,9 @@ import usage
 REFRESH_SECONDS = 10 * 60
 # wait after a 429 when the reply doesn't say how long
 RATE_LIMIT_BACKOFF_SECONDS = 15 * 60
+
+# {provider: {window name: [[epoch seconds, percent used], ...]}}
+HISTORY_FILE = Path.home() / ".local" / "state" / "agent-notch" / "history.json"
 
 PROVIDERS = {
     "claude": ("Claude", usage.claude),
@@ -52,6 +61,7 @@ class Agents(QObject):
             }
             for key, (name, _) in PROVIDERS.items()
         }
+        self._history = load_history()
         self._not_before = dict.fromkeys(PROVIDERS, 0.0)
         self._running = set()
         self._pool = ThreadPoolExecutor(max_workers=len(PROVIDERS))
@@ -85,11 +95,29 @@ class Agents(QObject):
         state = self._state[key]
 
         if result.error_kind is None:
+            now = time.time()
+            history = self._history.get(key, {})
+            self._history[key] = {}
+            for w in result.windows:
+                if not (w.length and w.resets_at):
+                    continue
+                start = w.resets_at - w.length
+                points = [p for p in history.get(w.name, []) if p[0] >= start]
+                points.append([round(now), round(100 - w.left, 1)])
+                self._history[key][w.name] = points
+            save_history(self._history)
+
             state["windows"] = [
-                {"name": w.name, "left": round(w.left), "resetsAt": w.resets_at or 0}
+                {
+                    "name": w.name,
+                    "left": round(w.left),
+                    "resetsAt": w.resets_at or 0,
+                    "length": w.length or 0,
+                    "history": self._history[key].get(w.name, []),
+                }
                 for w in result.windows
             ]
-            state["asOf"] = time.time()
+            state["asOf"] = now
             state["error"] = state["errorKind"] = ""
         else:
             # the last good numbers stay on screen, marked by their age
@@ -135,6 +163,21 @@ class InputRegion(QObject):
         for x, y, w, h in self._rects:
             region = region.united(QRect(round(x), round(y), round(w), round(h)))
         self._window.setMask(region)
+
+
+def load_history():
+    try:
+        return json.loads(HISTORY_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_history(history):
+    # written whole and then renamed, so a crash mid-write keeps the old file
+    HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    partial = HISTORY_FILE.with_suffix(".partial")
+    partial.write_text(json.dumps(history))
+    partial.replace(HISTORY_FILE)
 
 
 def notify(title, body):

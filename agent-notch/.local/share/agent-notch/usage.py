@@ -27,12 +27,16 @@ CLAUDE_URL = "https://api.anthropic.com/api/oauth/usage"
 CODEX_AUTH = Path.home() / ".codex" / "auth.json"
 CODEX_URL = "https://chatgpt.com/backend-api/wham/usage"
 
+# Claude's reply doesn't state window lengths; these follow its group names
+CLAUDE_WINDOW_SECONDS = {"5h": 5 * 3600, "Weekly": 7 * 24 * 3600}
+
 
 @dataclass
 class Window:
     name: str  # "5h", "Weekly", ...
     left: float  # percent left, 0-100
     resets_at: float | None  # epoch seconds
+    length: float | None  # seconds, from start to reset
 
 
 @dataclass
@@ -136,6 +140,7 @@ def claude():
                 f"{name} {model}" if model else name,
                 max(0.0, 100 - entry["percent"]),
                 _iso_time(entry.get("resets_at")),
+                CLAUDE_WINDOW_SECONDS.get(name),
             )
         )
         kinds.add(entry.get("kind"))
@@ -151,7 +156,10 @@ def claude():
             continue
         windows.append(
             Window(
-                name, max(0.0, 100 - w["utilization"]), _iso_time(w.get("resets_at"))
+                name,
+                max(0.0, 100 - w["utilization"]),
+                _iso_time(w.get("resets_at")),
+                CLAUDE_WINDOW_SECONDS[name],
             )
         )
 
@@ -198,6 +206,7 @@ def _codex_windows(limit, label=""):
                 f"{name} {label}" if label else name,
                 max(0.0, 100 - w["used_percent"]),
                 w.get("reset_at"),
+                w.get("limit_window_seconds"),
             )
         )
     return windows

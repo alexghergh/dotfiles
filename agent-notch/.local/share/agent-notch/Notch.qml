@@ -62,7 +62,8 @@ Window {
     }
 
     width: notchW + cardGap + cardW
-    height: notchH + 160
+    // room for the card, which grows past the notch with the usage chart
+    height: notchH + 340
     color: "transparent"
     visible: true
 
@@ -89,13 +90,24 @@ Window {
     readonly property color dim: Kirigami.Theme.disabledTextColor
     readonly property color track: Qt.tint(bg, Qt.rgba(fg.r, fg.g, fg.b, 0.1))
 
+    // the scheme's red, amber and green, blended 30% into the background so
+    // they sit softer on it
     function levelColor(left) {
-        return left < 20 ? Kirigami.Theme.negativeTextColor : left < 50 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.positiveTextColor;
+        const c = left < 20 ? Kirigami.Theme.negativeTextColor : left < 50 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.positiveTextColor;
+        return Qt.tint(bg, Qt.rgba(c.r, c.g, c.b, 0.7));
+    }
+    function faint(alpha) {
+        return Qt.rgba(fg.r, fg.g, fg.b, alpha);
     }
 
     // a window whose reset time has passed is full again, even before the next fetch
     function leftOf(w) {
         return w.resetsAt && w.resetsAt <= now ? 100 : w.left;
+    }
+
+    // the general weekly window, or the first one when an agent has none
+    function mainWindow(agent) {
+        return agent.windows.find(w => w.name === "Weekly") || agent.windows[0] || null;
     }
 
     function windowLabel(name) {
@@ -232,8 +244,7 @@ Window {
                         id: ringBlock
                         required property int index
                         readonly property var agent: root.list[index]
-                        // the general weekly window, or the first one when an agent has none
-                        readonly property var shown: agent.windows.find(w => w.name === "Weekly") || agent.windows[0] || null
+                        readonly property var shown: root.mainWindow(agent)
                         readonly property real pctLeft: shown ? root.leftOf(shown) : 0
 
                         width: parent.width
@@ -415,6 +426,237 @@ Window {
                             font.pixelSize: 12
                             color: root.dim
                         }
+                    }
+                }
+
+                // the main window's usage so far, against an even pace to the
+                // reset and the current pace carried on to the reset
+                Item {
+                    id: chart
+                    readonly property var win: card.agent ? root.mainWindow(card.agent) : null
+                    readonly property bool active: win !== null && win.length > 0 && win.resetsAt > root.now
+
+                    readonly property real end: active ? win.resetsAt : 0
+                    readonly property real start: active ? end - win.length : 0
+                    readonly property real elapsed: Math.max(0, root.now - start)
+                    readonly property real used: active ? 100 - root.leftOf(win) : 0
+                    readonly property real projected: active && elapsed > 0 ? used * win.length / elapsed : used
+                    // the scale stretches past 100% when the pace overshoots, up to 150%
+                    readonly property real yMax: Math.min(150, Math.max(100, projected))
+                    readonly property real plotH: 90
+                    // inset of the plot inside the chart, so the dot and line ends aren't cut off
+                    readonly property real pad: 5
+                    readonly property color lineColor: active ? root.levelColor(root.leftOf(win)) : root.fg
+
+                    // gridlines at each midnight, or each hour for windows up to two days
+                    readonly property real step: active && win.length > 2 * 86400 ? 86400 : 3600
+                    readonly property var ticks: {
+                        if (!active)
+                            return [];
+                        const d = new Date(start * 1000);
+                        if (step === 86400)
+                            d.setHours(24, 0, 0, 0);
+                        else
+                            d.setMinutes(60, 0, 0);
+                        const result = [];
+                        while (d.getTime() / 1000 < end) {
+                            result.push(d.getTime() / 1000);
+                            if (step === 86400)
+                                d.setDate(d.getDate() + 1);
+                            else
+                                d.setHours(d.getHours() + 1);
+                        }
+                        return result;
+                    }
+                    // one label per span between gridlines; spans under 40% of a step
+                    // (the cut-off ends) stay unlabeled
+                    readonly property var spans: {
+                        const edges = [start].concat(ticks, [end]);
+                        const result = [];
+                        for (let i = 0; i + 1 < edges.length; i++) {
+                            if (edges[i + 1] - edges[i] < 0.4 * step)
+                                continue;
+                            const date = new Date(edges[i] * 1000);
+                            result.push({
+                                mid: (edges[i] + edges[i + 1]) / 2,
+                                text: step === 86400 ? Qt.formatDate(date, "ddd") : Qt.formatTime(date, "HH"),
+                                current: edges[i] <= root.now && root.now < edges[i + 1]
+                            });
+                        }
+                        return result;
+                    }
+                    // the recorded points as steps, ending at the current reading
+                    readonly property var usedPath: {
+                        if (!active)
+                            return [];
+                        const points = win.history.filter(p => p[0] >= start);
+                        const result = [];
+                        let last = null;
+                        for (const p of points) {
+                            if (last !== null)
+                                result.push(Qt.point(px(p[0]), py(last)));
+                            result.push(Qt.point(px(p[0]), py(p[1])));
+                            last = p[1];
+                        }
+                        if (last !== null)
+                            result.push(Qt.point(px(root.now), py(last)));
+                        result.push(Qt.point(px(root.now), py(used)));
+                        return result;
+                    }
+
+                    // the used line closed along the baseline, for the fill under it
+                    readonly property var fillPath: usedPath.length ? usedPath.concat([Qt.point(px(root.now), py(0)), Qt.point(usedPath[0].x, py(0))]) : []
+
+                    function px(t) {
+                        return pad +(t - start) / (end - start) * (width - 2 * pad);
+                    }
+                    function py(u) {
+                        return pad + (plotH - 2 * pad) * (1 - Math.min(u, yMax) / yMax);
+                    }
+
+                    visible: active
+                    width: parent.width
+                    height: active ? plotH + 22 + summary.height : 0
+
+                    Repeater {
+                        model: chart.ticks
+                        delegate: Rectangle {
+                            required property real modelData
+                            x: chart.px(modelData)
+                            y: chart.pad
+                            width: 1
+                            height: chart.plotH - 2 * chart.pad
+                            color: root.faint(0.06)
+                        }
+                    }
+                    Repeater {
+                        model: chart.spans
+                        delegate: Text {
+                            required property var modelData
+                            x: chart.px(modelData.mid) - width / 2
+                            y: chart.plotH + 2
+                            text: modelData.text
+                            font.pixelSize: 11
+                            font.weight: modelData.current ? Font.DemiBold : Font.Normal
+                            color: modelData.current ? root.fg : root.dim
+                        }
+                    }
+
+                    Shape {
+                        anchors.fill: parent
+                        preferredRendererType: Shape.CurveRenderer
+
+                        // limit
+                        ShapePath {
+                            strokeColor: root.faint(0.3)
+                            strokeWidth: 1
+                            fillColor: "transparent"
+                            startX: chart.px(chart.start)
+                            startY: chart.py(100)
+                            PathLine {
+                                x: chart.px(chart.end)
+                                y: chart.py(100)
+                            }
+                        }
+                        // baseline
+                        ShapePath {
+                            strokeColor: root.faint(0.12)
+                            strokeWidth: 1
+                            fillColor: "transparent"
+                            startX: chart.px(chart.start)
+                            startY: chart.py(0)
+                            PathLine {
+                                x: chart.px(chart.end)
+                                y: chart.py(0)
+                            }
+                        }
+                        // even pace
+                        ShapePath {
+                            strokeColor: root.faint(0.12)
+                            strokeWidth: 1
+                            strokeStyle: ShapePath.DashLine
+                            dashPattern: [1, 3]
+                            fillColor: "transparent"
+                            startX: chart.px(chart.start)
+                            startY: chart.py(0)
+                            PathLine {
+                                x: chart.px(chart.end)
+                                y: chart.py(100)
+                            }
+                        }
+                        // pace now
+                        ShapePath {
+                            strokeColor: Qt.rgba(chart.lineColor.r, chart.lineColor.g, chart.lineColor.b, 0.7)
+                            strokeWidth: 2
+                            strokeStyle: ShapePath.DashLine
+                            dashPattern: [2, 2]
+                            fillColor: "transparent"
+                            startX: chart.px(root.now)
+                            startY: chart.py(chart.used)
+                            PathLine {
+                                x: chart.px(chart.end)
+                                y: chart.py(chart.projected)
+                            }
+                        }
+                        // used, fill
+                        ShapePath {
+                            strokeColor: "transparent"
+                            fillGradient: LinearGradient {
+                                x1: 0
+                                y1: chart.py(chart.yMax)
+                                x2: 0
+                                y2: chart.py(0)
+                                GradientStop {
+                                    position: 0
+                                    color: Qt.rgba(chart.lineColor.r, chart.lineColor.g, chart.lineColor.b, 0.3)
+                                }
+                                GradientStop {
+                                    position: 1
+                                    color: Qt.rgba(chart.lineColor.r, chart.lineColor.g, chart.lineColor.b, 0.03)
+                                }
+                            }
+                            PathPolyline {
+                                path: chart.fillPath
+                            }
+                        }
+                        // used
+                        ShapePath {
+                            strokeColor: chart.lineColor
+                            strokeWidth: 2
+                            joinStyle: ShapePath.RoundJoin
+                            capStyle: ShapePath.RoundCap
+                            fillColor: "transparent"
+                            PathPolyline {
+                                path: chart.usedPath
+                            }
+                        }
+                    }
+                    Rectangle {
+                        width: 8
+                        height: 8
+                        radius: 4
+                        x: chart.px(root.now) - 4
+                        y: chart.py(chart.used) - 4
+                        color: chart.lineColor
+                    }
+
+                    Text {
+                        id: summary
+                        y: chart.plotH + 22
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        // past 100%, the time the limit is hit at the current pace
+                        text: {
+                            if (!chart.active)
+                                return "";
+                            const head = Math.round(chart.used) + "% used - ";
+                            if (chart.projected < 100)
+                                return head + "on pace for " + Math.round(chart.projected) + "% by " + Qt.formatDateTime(new Date(chart.end * 1000), "ddd HH:mm");
+                            const out = chart.start + chart.elapsed * 100 / Math.max(chart.used, 0.1);
+                            return head + "at this pace, out by " + Qt.formatDateTime(new Date(out * 1000), "ddd HH:mm");
+                        }
+                        font.pixelSize: 12
+                        color: chart.projected < 100 ? root.dim : root.levelColor(35)
                     }
                 }
 
