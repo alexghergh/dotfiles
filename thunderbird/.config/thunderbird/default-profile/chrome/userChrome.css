@@ -1,5 +1,6 @@
 /* colors, from the shared desktop palette; @import has to stay the first rule */
 @import url("palette.css");
+/* @import url("buttons.css"); */
 
 /* hide the address book and tasks buttons in the spaces toolbar */
 #addressBookButton, #tasksButton { display: none !important; }

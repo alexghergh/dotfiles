@@ -3,8 +3,8 @@
 :root {
   /* Primary's creams, a little more saturated than its own light mode; close
      enough to white to sit next to white mail bodies and the mini calendar */
-  --cream-0: #f8f1e5; /* message list, body */
-  --cream-1: #f3e9da; /* folder pane */
+  --cream-0: #faf4ea; /* message list, body */
+  --cream-1: #f5ecdf; /* folder pane */
   --cream-2: #eddfcc; /* title bar, tab bar, spaces toolbar */
   --cream-3: #f0e4d4;
   --cream-4: #e9dac6;

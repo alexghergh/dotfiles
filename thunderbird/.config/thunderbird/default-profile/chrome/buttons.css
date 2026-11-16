@@ -1,0 +1,87 @@
+/* raised controls, after Primary's input and button shadows: a light line
+   along the top, a 2px darker strip along the bottom, and a soft drop shadow;
+   pressed controls swap these for a shadow inside the top edge; every shadow
+   is drawn inside or just under the control, so no layout changes */
+:root {
+  --raise:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -2px 0 color-mix(in srgb, var(--brown-text) 9%, transparent),
+    0 1px 2px color-mix(in srgb, var(--brown-text) 12%, transparent);
+  --raise-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    inset 0 -2px 0 color-mix(in srgb, var(--brown-text) 12%, transparent),
+    0 1px 3px color-mix(in srgb, var(--brown-text) 18%, transparent);
+  --sunken:
+    inset 0 2px 3px color-mix(in srgb, var(--brown-text) 16%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--brown-text) 6%, transparent);
+  /* text fields sit slightly below the surface instead */
+  --field-sunken: inset 0 1px 2px color-mix(in srgb, var(--brown-text) 10%, transparent);
+
+  --button-primary-shadow: var(--raise) !important;
+  --button-primary-hover-shadow: var(--raise-hover) !important;
+  --button-pressed-shadow: var(--sunken) !important;
+  --button-border-radius: 6px !important;
+
+  --panel-border-radius: 8px !important;
+  --panel-shadow: 0 2px 6px color-mix(in srgb, var(--brown-text) 20%, transparent),
+    0 6px 16px color-mix(in srgb, var(--brown-text) 10%, transparent) !important;
+}
+
+/* buttons that have a background at rest: New Message, dialog and settings
+   buttons, dropdowns */
+:is(.button, button, menulist):not(.button-flat, .toolbar-button, .unified-toolbar-button, .spaces-toolbar-button, .icon-only, .link-button, .text-link) {
+  box-shadow: var(--raise) !important;
+  transition: box-shadow 80ms ease-out, transform 80ms ease-out, background-color 0.15s ease !important;
+
+  &:not([disabled]):hover {
+    box-shadow: var(--raise-hover) !important;
+  }
+  &:not([disabled]):hover:active,
+  &[open],
+  &[aria-pressed="true"] {
+    box-shadow: var(--sunken) !important;
+    transform: translateY(1px);
+  }
+}
+
+/* flat buttons in toolbars stay flat until hovered */
+:is(.button-flat, .toolbar-button, .unified-toolbar-button, toolbarbutton):not([disabled]) {
+  transition: box-shadow 80ms ease-out, background-color 0.15s ease !important;
+
+  &:hover {
+    box-shadow: var(--raise) !important;
+  }
+  &:hover:active,
+  &[open],
+  &[open="true"],
+  &[checked],
+  &[aria-pressed="true"] {
+    box-shadow: var(--sunken) !important;
+  }
+}
+
+/* message cards, and the selected folder */
+#threadTree .card-layout > td > .card-container,
+#folderTree li.selected > .container {
+  box-shadow: var(--raise) !important;
+}
+#threadTree .card-layout:hover > td > .card-container {
+  box-shadow: var(--raise-hover) !important;
+}
+
+/* the open tab: the top line only, since its bottom joins the page below */
+.tab-background[selected] {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 -1px 3px color-mix(in srgb, var(--brown-text) 10%, transparent) !important;
+}
+
+/* text fields */
+:is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), textarea, search-bar) {
+  box-shadow: var(--field-sunken) !important;
+}
+/* the search bars draw their rounded box inside a shadow root, which this
+   sheet can't reach; rounding the outer element keeps the shadow in its shape */
+search-bar {
+  border-radius: var(--button-border-radius) !important;
+}
