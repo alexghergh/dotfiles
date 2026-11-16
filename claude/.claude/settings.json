@@ -62,6 +62,8 @@
             "Bash(uv run --no-sync black:*)",
             "Bash(uv run --no-sync pytest:*)",
             "Bash(docker logs:*)",
+            "Bash(docker exec harness-box *)",
+            "Bash(docker exec -w * harness-box *)",
             "Bash(base64:*)",
             "Bash(head:*)",
             "Bash(tail:*)",
@@ -142,7 +144,9 @@
         "autoAllowBashIfSandboxed": true,
         "allowUnsandboxedCommands": true,
         "excludedCommands": [
-            "gh *"
+            "gh *",
+            "Bash(docker exec harness-box *)",
+            "Bash(docker exec -w * harness-box *)"
         ],
         "network": {
             "allowedDomains": [
