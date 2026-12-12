@@ -202,11 +202,9 @@ the checkpoint by the scheduler.
 """
 
 # right
-"""Build the state that a run starts with."""
+"""Build the per-run state, handed over to a run at the start."""
+
 ```
-
-Self-check before shipping a comment: delete every clause that can only be believed - praise, future promises outside a `TODO:`, deliberation with no surviving constraint; keep every clause that can be checked - facts, constraints, pointers a future reader needs. If nothing survives, delete the comment.
-
 ### Docs Updates
 
 After any meaningful code change, judge whether `README.md`, `ARCHITECTURE.md`, local `AGENTS.md`, or nearby developer-facing docs should be updated. If behavior, workflow, or architecture changed and you think docs updates are warranted, present the intended changes and ask the user about them.
