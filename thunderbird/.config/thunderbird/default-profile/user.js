@@ -35,6 +35,8 @@ user_pref("mail.fixed_width_messages", false);
 user_pref("mail.compose.big_attachments.notify", false);
 user_pref("mail.mdn.report.enabled", false);
 user_pref("mail.spam.manualMark", true);
+// no local junk filter on any account; the mail servers filter spam themselves
+user_pref("mail.server.default.spamLevel", 0);
 user_pref("mail.external_protocol_requires_permission", true);
 
 // notifications and startup
