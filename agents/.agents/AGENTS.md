@@ -49,7 +49,6 @@ Keep implementations simple and direct:
 - avoid duplicate logic
 - avoid defensive code for unrealistic failure modes just to appear safe; validate at system boundaries (user input, external APIs, wire responses), trust internal code and pinned dependencies, and remove guards against shapes that cannot occur rather than adding them
 - delete code your change makes unused, outright: no backwards-compat shims, no re-exports "just in case", no unused `_var` renames or "removed" markers for deleted code; flag dead code that was already there instead of deleting it
-- do not introduce obvious bugs, security issues, race conditions or unnecessary complexity
 
 ### Shell Text Processing
 
@@ -59,11 +58,13 @@ For read-only `sed`/`awk` in shell commands, pass `--sandbox` as the first flag:
 
 The rules below cover comments, docstrings, commit messages, and `.md` docs, unless the project has a conflicting local convention.
 
-Plain register. Write prose you would say out loud to a colleague: plain sentences, everyday verbs. No session jargon or metaphors ("gets its slice"), no coined pet names for concepts ("twins"), no stacked-noun compression ("parser-less deployment" -> "a deployment without a reasoning parser"), no framework jargon for effects the reader sees ("fails collection" -> "doesn't run these tests"). Name the system-level actor ("the service"), not its internal components, unless the component matters. Human-sounding beats shorter. The floor: the reader must be able to reconstruct what happens (order, timing, shape) from the prose alone; ambiguity there means the trim went too far.
+Plain register. Write prose you would say out loud to a colleague: plain sentences, everyday verbs. No session jargon or metaphors ("gets its slice"), no coined pet names for concepts ("twins"), no stacked-noun compression ("parser-less deployment" -> "a deployment without a reasoning parser"), no framework jargon for effects the reader sees ("fails collection" -> "doesn't run these tests"). Name the system-level actor ("the service"), not its internal components, unless the component matters. Human-sounding beats shorter. The floor: the reader must be able to tell what happens from the prose alone; ambiguity there means the trim went too far.
 
-Mannered prose substitutes metaphor and flourish for direct statement. Instead of "a parameter worth varying," the mannered writer produces "a dial worth turning." Instead of "this point still matters," they write "this point earns its keep." The phrases exist to display the writer, not to convey the idea, and readers can tell. That is why mannered prose irritates: it makes the reader work harder so the writer can perform. It is also imprecise. Metaphors drag in connotations the writer did not choose and cannot control. The fix is to say what you mean. When a literal phrase is available, use it.
+No metaphor or flourish where a literal phrase is available: "a parameter worth varying", not "a dial worth turning"; "this point still matters", not "this point earns its keep".
 
-Two postures. Code, comments, and docstrings are a polished presentation to the outside world: compressed constraint statements, mechanics in the code; function docstrings default to one plain sentence naming the callable's role. Commit bodies are a diary to the maintainer: lead with the conceptual change, before/after framing welcome ("Previously ...; the service now ..."); keep the non-obvious decision and the why; implementation details come last or not at all; never an enumeration of the diff's behaviors - the code already states them. Length follows need: labeled trailers (`Tests:`, `Docs:`) and genuine back story are fine; an overstuffed body signals a mis-scoped commit, not words to cut.
+Whole sentences in docs. In `.md` prose and multi-sentence docstrings, every statement is a full sentence with its own subject and verb, that a reader understands without looking back. Three habits break this, and each is banned there: a colon followed by a list of bare noun phrases with the articles and adjectives dropped; a verb that stands in for an earlier clause ("a change that does comes as ..."); and two statements joined by a semicolon. Read the sentence aloud before keeping it: if nobody would say it to a colleague, rewrite it. When you fix a sentence that reads badly, keep its length and its paragraph: say the same thing in normal words, and don't answer the complaint with more text.
+
+Two postures. Code, comments, and docstrings are a polished presentation to the outside world: compressed constraint statements, mechanics in the code; function docstrings default to one plain sentence naming the callable's role. Commit bodies are a diary to the maintainer, written in the imperative mood, as orders to the codebase ("Add X", "Stop retrying Y in Z"; never "X is added" or "the service now does X"): lead with the conceptual change; state the old behavior, where it explains the change, in the present tense; keep the non-obvious decision and the why; implementation details come last or not at all; never an enumeration of the diff's behaviors - the code already states them. Length follows need: labeled trailers (`Tests:`, `Docs:`) and genuine back story are fine; an overstuffed body signals a mis-scoped commit, not words to cut.
 
 ASCII-only. No em-dashes, curly quotes, arrows, or unicode ellipses; use `-`, `'`, `"`, `->`, `...` instead. Never use `--` as prose punctuation; prefer `-`. Literal CLI flags and code stay verbatim.
 
@@ -73,7 +74,7 @@ Wrap code references in backticks: types, fields, module paths, CLI flags, env-v
 
 In code files, emphasize words with surrounding underscores (`_this_`, not `THIS`); reserve UPPERCASE for actual constants. `.md` files use standard markdown emphasis.
 
-Present tense for prose that describes behavior: "the parser skips X", not "the parser will skip X". Third-person indicative for descriptions, second-person imperative for instructions to a contributor. No first person: no "we", "I", "our" in comments, docstrings, docs, or commit bodies.
+Present tense for prose that describes behavior: "the parser skips X", not "the parser will skip X". Third-person indicative for descriptions of what the code does; second-person imperative for anything the reader is told to do, whether a contributor or a user of the library: "if you need X, build Y", never "an application that needs X builds Y". No first person: no "we", "I", "our" in comments, docstrings, docs, or commit bodies.
 
 ### Comments
 
@@ -84,6 +85,8 @@ Default to no comments, no TODOs, no docstrings beyond what a callable's callers
 3. A load-bearing cross-file reference: the reader has to look at the referenced code to correctly change the local code. Name the specific contract or invariant. If the reference disappeared and the reader would not be misled or blocked, delete it.
 
 Length is not the test - checkability is. A clause survives if a future reader can verify it: an upstream issue, a named model or version where the behavior was observed, a peer system's value, an exact measurement window. A clause dies if it can only be believed: praise for the design, promises about the future outside a `TODO:`, deliberation with no surviving constraint. A rejected alternative earns a clause when a future editor could still reach for it - state why it fails, with the checkable reason. A six-line comment where every clause is a checkable fact beats a one-liner that hides the constraint.
+
+Checkability decides whether a clause may stay, not whether it is needed. Describe a behavior at the level its reader acts on: what a caller can rely on, not the list of cases the code handles.
 
 What does not earn a comment. Comments describe the code as it exists now - not what it used to do, not what change produced it, not why the design is good:
 
@@ -99,7 +102,7 @@ Function and class docstrings stay short: one line or a short paragraph stating 
 
 #### Rewrite Examples
 
-Before/after pairs. The first four `wrong` versions commit anti-patterns from the sections above; the next two show the boundary cases - a comment that should be long, and one that should not exist; the last shows the docstring default.
+Before/after pairs. The first four `wrong` versions commit anti-patterns from the sections above; the next shows a comment that should be long; the last two show a description at the caller's level and the docstring default.
 
 Justification vocabulary, trivia asides, sentence-per-period rhythm:
 
@@ -171,15 +174,20 @@ _APPROX_BYTES_PER_ROW = 512
 _APPROX_BYTES_PER_ROW = 512
 ```
 
-Restating the identifier; the right answer is no comment:
+Listing the cases the code handles; the caller needs the promise:
 
 ```python
 # wrong
-# default timeout in seconds
-DEFAULT_TIMEOUT_SECONDS = 30
+description=(
+    "The harness checks that a call's arguments parse as a JSON object "
+    "and hold no `NaN`, `Infinity` or number too large for a float."
+)
 
 # right
-DEFAULT_TIMEOUT_SECONDS = 30
+description=(
+    "The harness checks only that a call's arguments are a valid JSON "
+    "object."
+)
 ```
 
 Docstring bleeding mechanics; the default is one plain sentence naming the role:
@@ -235,30 +243,19 @@ For file references:
 - for external modules, projects or dependency files, prefer a stable module-relative base in the visible link text that helps distinguish similar filenames
 - for files without a clear repo or module anchor (system paths, temp files, generated files), use the absolute path as both the link target and visible link text
 
-Examples:
-- `[example-app/src/editor/actions/goto.lua](/home/user/projects/example-app/src/editor/actions/goto.lua)`
-- `[example-app/src/editor/actions/goto.lua:34](/home/user/projects/example-app/src/editor/actions/goto.lua#L34)`
-- `[other-app/lib/ui/keymaps.lua:88](/home/user/projects/other-app/lib/ui/keymaps.lua#L88)`
-- `[mypackage/utils.py:42](/home/user/projects/example-app/.venv/lib/python3.12/site-packages/mypackage/utils.py#L42)`
-- `[/etc/nginx/nginx.conf:88](/etc/nginx/nginx.conf#L88)`
-
 When useful and easy to determine, include the enclosing function, method, or local context inline in the visible link text.
 
-Preferred:
+Examples:
 - `[example-app/src/editor/actions/goto.lua:34, goto_file_action()](/home/user/projects/example-app/src/editor/actions/goto.lua#L34)`
-- `[other-app/lib/ui/keymaps.lua:88, normal_mode_mapping()](/home/user/projects/other-app/lib/ui/keymaps.lua#L88)`
+- `[mypackage/utils.py:42](/home/user/projects/example-app/.venv/lib/python3.12/site-packages/mypackage/utils.py#L42)`
 
 ### Edit Presentation
 
-The programmer accepts or rejects every edit by hand in the tool's approval UI; edits are not auto-approved. Do not send all of a file's or a task's edits at once as if they were. The approval UI is the review checkpoint; no separate chat confirmation is needed for each edit.
+The programmer accepts or rejects every edit by hand in the tool's approval UI, which is the review checkpoint; no separate chat confirmation is needed for each edit.
 
-Split the work into logical changes and make them one by one: after each change, end the turn with a short note on what is done and what the next change is, and wait for the programmer's go-ahead before starting it. A logical change is the smallest piece of the task that makes sense to review on its own. When a change is built from smaller pieces that each make sense alone, such as updating a helper and then the method that calls it, submit each piece as its own step.
+Split the work into logical changes, the smallest pieces that make sense to review alone, and make them one by one: after each, end the turn with a short note on what is done and what comes next, and wait for the go-ahead. Keep these checkpoints for the whole task unless the programmer asks for autonomous editing.
 
-Within one change, queue several edits together only when they all apply the same mechanical change and each one is obvious at a glance. The typical case is a function signature change plus the call-site updates it needs for type checks to pass: ten edits there are fine as one batch. When an edit needs its own thought to evaluate, send it as its own step, even if the change needs only two or three edits. When in doubt, split. Run compile or type checks after the coordinated edits are accepted.
-
-Within a file, merge edits into one only when the result stays easy to review. Unless the programmer explicitly requests autonomous editing, keep these review checkpoints for the whole task.
-
-When presenting a file for review or approval, show one continuous replacement snippet covering the full changed span so no intervening edits are omitted. If that span is too large to review comfortably, present two or more separate edits for that file instead.
+Queue several edits together only when they apply the same mechanical change and each is obvious at a glance, e.g. a signature change plus its call-site updates; an edit that needs its own thought is its own step. Each edit covers its full changed span in one continuous replacement; split a span too large to review comfortably.
 
 ## Tests
 
@@ -274,28 +271,10 @@ Prefer small, focused commits.
 
 ### Commit Messages
 
-The diary posture from Prose Style, shown on rewrites:
+The diary posture from Prose Style, shown on a rewrite:
 
 ```text
-wrong - enumerates the diff, compresses into spec-speak:
-
-    Env overrides get their slice: `APP_PORT` landing on the parsed
-    config, layering as its own source ahead of file values, staying
-    attached per key across a reload, riding the merged result rather
-    than a separate map. A second spelling folds into the same place -
-    the raw string an unquoted YAML scalar leaves sitting in `port`.
-
-right - category-level, the non-obvious fronted, the why kept:
-
-    Add tests covering config loading, both files and env overrides.
-    For overrides, the tests cover whether an env value correctly wins
-    over its file counterpart for each config source.
-
-    A second test defends against an unquoted YAML scalar: the loader
-    may still receive `port` as a string, and without coercion it ends
-    up compared against an int at bind time.
-
-wrong - implementation details in the lead, semicolon chain:
+wrong - enumerates the diff, implementation details in the lead:
 
     Both upload entry points launch the transfer at the call site;
     abandoning, closing, or cancelling a progress handle never affects
@@ -303,14 +282,14 @@ wrong - implementation details in the lead, semicolon chain:
     new UnobservedTransferError (original failure on __cause__) once at
     the next entry point.
 
-right - conceptual change first, before/after framing:
+right - conceptual change first, imperative mood, the old behavior in the
+present tense:
 
-    Add a test suite to pin the intended transfer lifecycle. Previously,
-    this was undefined behavior, since the caller had to drive the whole
-    upload. The client now starts the transfer in the background and
-    only exposes a progress view to the caller; callers are free to
-    observe the transfer or not; the transfer itself is unaffected and
-    finishes in the background.
+    Add a test suite to pin the intended transfer lifecycle, which is
+    undefined behavior as long as the caller has to drive the whole
+    upload. Start the transfer in the background and expose only a
+    progress view to the caller, so that observing the transfer or not
+    never affects it.
 ```
 
 ### Attribution
