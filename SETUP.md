@@ -180,9 +180,15 @@ Set the global prefix so packages install under the user's home:
 ### AI code agents + ACP servers
 
 Agents:
-- claude code: follow the [instructions](https://code.claude.com/docs/en/setup)
+- claude code: follow the
+  [instructions](https://code.claude.com/docs/en/setup)
 - codex: follow the [instructions](developers.openai.com/codex/cli), basically
-just `npm install -g @openai/codex`
+  just `npm install -g @openai/codex`
+- gemini: follow the
+  [instructions](https://github.com/google-antigravity/antigravity-cli), but
+  stop the install script before its last step (`agy install`), which edits the
+  shell profile. Then, run `agy` and log in, and turn off telemetry in `/config`
+  (no equivalent `settings.json` option).
 
 ACP servers:
 - claude-agent-acp: `npm install -g @agentclientprotocol/claude-agent-acp`

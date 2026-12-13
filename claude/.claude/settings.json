@@ -125,6 +125,16 @@
             "Bash(rg --pre:*)",
             "Bash(rg -z:*)",
             "Bash(rg --search-zip:*)",
+            "Edit(~/.codex/config.toml)",
+            "Edit(~/.codex/rules/**)",
+            "Edit(~/.gemini/antigravity-cli/settings.json)",
+            "Edit(~/.gemini/config/**)",
+            "Edit(~/.agents/hooks/**)",
+            "Edit(//home/alex/projects/dotfiles/codex/.codex/config.toml)",
+            "Edit(//home/alex/projects/dotfiles/codex/.codex/rules/**)",
+            "Edit(//home/alex/projects/dotfiles/gemini/.gemini/**)",
+            "Edit(//home/alex/projects/dotfiles/agents/.agents/hooks/**)",
+            "Read(~/.config/agents/private-emails)",
             "Read(**/.env)",
             "Read(**/.env.*)",
             "Read(**/secrets/**)",
@@ -156,7 +166,16 @@
         "filesystem": {
             "allowWrite": [],
             "denyWrite": [
-                "~/**/.git"
+                "~/.codex/config.toml",
+                "~/.codex/rules/**",
+                "~/.gemini/antigravity-cli/settings.json",
+                "~/.gemini/config/**",
+                "~/.agents/hooks/**",
+                "//home/alex/projects/dotfiles/codex/.codex/config.toml",
+                "//home/alex/projects/dotfiles/codex/.codex/rules/**",
+                "//home/alex/projects/dotfiles/gemini/.gemini/**",
+                "//home/alex/projects/dotfiles/agents/.agents/hooks/**",
+                "~/.config/agents/private-emails"
             ],
             "denyRead": [
                 "~/.ssh",
@@ -191,7 +210,8 @@
                 "~/**/id_rsa",
                 "~/**/id_ed25519",
                 "~/**/secrets",
-                "/etc/shadow"
+                "/etc/shadow",
+                "~/.config/agents/private-emails"
             ]
         },
         "credentials": {
@@ -269,47 +289,59 @@
         ],
         "PreToolUse": [
             {
-                "matcher": "Edit|Write|NotebookEdit",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": "python3 /home/alex/.claude/hooks/ascii-check.py",
-                        "timeout": 10,
-                        "statusMessage": "Checking edit for non-ascii characters"
-                    }
-                ]
-            },
-            {
                 "matcher": "Bash",
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "python3 /home/alex/.claude/hooks/sed-awk-guard.py",
-                        "timeout": 10,
-                        "statusMessage": "Checking sed/awk flags for malicious behavior"
-                    },
-                    {
-                        "type": "command",
-                        "command": "python3 /home/alex/.claude/hooks/git-c-guard.py",
+                        "command": "python3 /home/alex/.agents/hooks/git_c_guard.py --harness claude",
                         "timeout": 10,
                         "statusMessage": "Checking for git -C"
                     },
                     {
                         "type": "command",
-                        "command": "python3 /home/alex/.claude/hooks/tmpdir-guard.py",
+                        "command": "python3 /home/alex/.agents/hooks/tmpdir_guard.py --harness claude",
                         "timeout": 10,
                         "statusMessage": "Checking for $TMPDIR"
+                    },
+                    {
+                        "type": "command",
+                        "command": "python3 /home/alex/.agents/hooks/sed_awk_guard.py --harness claude",
+                        "timeout": 10,
+                        "statusMessage": "Checking sed/awk calls"
                     }
                 ]
             },
             {
-                "matcher": "Bash|WebFetch|WebSearch|Edit|Write|NotebookEdit",
+                "matcher": "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep",
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "python3 /home/alex/.claude/hooks/email-egress-guard.py",
+                        "command": "python3 /home/alex/.agents/hooks/protected_files_guard.py --harness claude",
+                        "timeout": 10,
+                        "statusMessage": "Checking for protected files"
+                    }
+                ]
+            },
+            {
+                "matcher": "Bash|WebFetch|WebSearch|Edit|Write|MultiEdit|NotebookEdit",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python3 /home/alex/.agents/hooks/email_guard.py --harness claude",
                         "timeout": 10,
                         "statusMessage": "Checking for the user's email address"
+                    }
+                ]
+            }
+        ],
+        "PostToolUse": [
+            {
+                "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python3 /home/alex/.agents/hooks/ascii_warning.py --harness claude",
+                        "timeout": 10
                     }
                 ]
             }
@@ -330,7 +362,8 @@
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "cat ~/.claude/directives.md"
+                        "command": "python3 /home/alex/.agents/hooks/directives.py --harness claude",
+                        "timeout": 10
                     }
                 ]
             }
@@ -340,42 +373,7 @@
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "cat ~/.claude/directives.md"
-                    }
-                ]
-            }
-        ],
-        "SubagentStart": [
-            {
-                "matcher": "",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": "python3 /home/alex/.claude/hooks/subagent-gate.py",
-                        "timeout": 10
-                    }
-                ]
-            }
-        ],
-        "SubagentStop": [
-            {
-                "matcher": "",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": "python3 /home/alex/.claude/hooks/subagent-gate.py",
-                        "timeout": 10
-                    }
-                ]
-            }
-        ],
-        "Stop": [
-            {
-                "matcher": "",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": "python3 /home/alex/.claude/hooks/subagent-gate.py",
+                        "command": "python3 /home/alex/.agents/hooks/directives.py --harness claude",
                         "timeout": 10
                     }
                 ]

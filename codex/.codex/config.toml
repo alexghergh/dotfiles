@@ -74,27 +74,59 @@ multi_agent = true
 max_threads = 6
 max_depth = 2
 
-# ascii-only edit gate; same script as claude code's PreToolUse hook (it reads
-# both harnesses' payload shapes); `Edit`/`Write` are codex matcher aliases
-# for `apply_patch`
-[[hooks.PreToolUse]]
-matcher = "Edit|Write"
-hooks = [{ type = "command", command = "python3 /home/alex/.claude/hooks/ascii-check.py", timeout = 10 }]
+# shared hooks from ~/.agents/hooks; codex reports shell commands as `Bash`,
+# and `Edit`/`Write` are its matcher aliases for `apply_patch`
 
-# email address gate; same script as claude code's PreToolUse hook; codex
-# reports shell commands as `Bash`
 [[hooks.PreToolUse]]
 matcher = "Bash|Edit|Write"
-hooks = [{ type = "command", command = "python3 /home/alex/.claude/hooks/email-egress-guard.py", timeout = 10 }]
+hooks = [
+    { type = "command", command = "python3 /home/alex/.agents/hooks/email_guard.py --harness codex", timeout = 10 },
+]
+
+[[hooks.PreToolUse]]
+matcher = "Bash"
+hooks = [
+    { type = "command", command = "python3 /home/alex/.agents/hooks/git_c_guard.py --harness codex", timeout = 10 },
+    { type = "command", command = "python3 /home/alex/.agents/hooks/sed_awk_guard.py --harness codex", timeout = 10 },
+]
+
+[[hooks.PreToolUse]]
+matcher = "Bash|Edit|Write"
+hooks = [
+    { type = "command", command = "python3 /home/alex/.agents/hooks/protected_files_guard.py --harness codex", timeout = 10 },
+]
+
+[[hooks.PostToolUse]]
+matcher = "Edit|Write"
+hooks = [
+    { type = "command", command = "python3 /home/alex/.agents/hooks/ascii_warning.py --harness codex", timeout = 10 },
+]
+
+[[hooks.UserPromptSubmit]]
+hooks = [
+    { type = "command", command = "python3 /home/alex/.agents/hooks/directives.py --harness codex", timeout = 10 },
+]
 
 [hooks.state]
 
 [hooks.state."/home/alex/.codex/config.toml:pre_tool_use:0:0"]
-trusted_hash = "sha256:4710522c001e046c66a4b46900d2ee6a110031999b6014fb037796de5090c754"
+trusted_hash = "sha256:4669958a7ab8b3a11f448eda571e130b50902016ae30237c1e13780b5f242277"
 enabled = true
 
 [hooks.state."/home/alex/.codex/config.toml:pre_tool_use:1:0"]
-trusted_hash = "sha256:419b767d636734aa64500964b87d53da308d6e544656abbc9ac907837c930b43"
+trusted_hash = "sha256:2168aae9a343c5d41dda8112eb1c0071e525c4704226c130c239a53fedd74333"
+
+[hooks.state."/home/alex/.codex/config.toml:pre_tool_use:1:1"]
+trusted_hash = "sha256:dabb591f4703fcf3a9e8ce4489812659fbe17bb55f5725edd4090e5b7d99dacc"
+
+[hooks.state."/home/alex/.codex/config.toml:pre_tool_use:2:0"]
+trusted_hash = "sha256:459dcbcce8b2efa562a9c8aab58d34541b96f8fcab6402ead16974af3e9fc9fa"
+
+[hooks.state."/home/alex/.codex/config.toml:post_tool_use:0:0"]
+trusted_hash = "sha256:106878eaae2017b4188ef72bd17e2733718e3e007d402b17d433585a4e606ff9"
+
+[hooks.state."/home/alex/.codex/config.toml:user_prompt_submit:0:0"]
+trusted_hash = "sha256:43763a7242bfe8530dcc44a2cec573a3d9972f97d35fb477359daf0bae9cb35e"
 
 [tui]
 status_line = ["model-with-reasoning", "current-dir", "thread-name", "context-remaining", "five-hour-limit", "weekly-limit", "context-window-size", "estimated-thread-cost"]

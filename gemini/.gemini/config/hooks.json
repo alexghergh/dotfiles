@@ -1,0 +1,47 @@
+{
+    "email-guard": {
+        "PreToolUse": [
+            {
+                "matcher": "*",
+                "hooks": [{ "type": "command", "command": "python3 ~/.agents/hooks/email_guard.py --harness gemini", "timeout": 10 }]
+            }
+        ]
+    },
+    "git-c-guard": {
+        "PreToolUse": [
+            {
+                "matcher": "run_command",
+                "hooks": [{ "type": "command", "command": "python3 ~/.agents/hooks/git_c_guard.py --harness gemini", "timeout": 10 }]
+            }
+        ]
+    },
+    "sed-awk-guard": {
+        "PreToolUse": [
+            {
+                "matcher": "run_command",
+                "hooks": [{ "type": "command", "command": "python3 ~/.agents/hooks/sed_awk_guard.py --harness gemini", "timeout": 10 }]
+            }
+        ]
+    },
+    "protected-files-guard": {
+        "PreToolUse": [
+            {
+                "matcher": "*",
+                "hooks": [{ "type": "command", "command": "python3 ~/.agents/hooks/protected_files_guard.py --harness gemini", "timeout": 10 }]
+            }
+        ]
+    },
+    "ascii-warning": {
+        "PostToolUse": [
+            {
+                "matcher": "write_to_file|replace_file_content|multi_replace_file_content",
+                "hooks": [{ "type": "command", "command": "python3 ~/.agents/hooks/ascii_warning.py --harness gemini", "timeout": 10 }]
+            }
+        ]
+    },
+    "directives": {
+        "PreInvocation": [
+            { "type": "command", "command": "python3 ~/.agents/hooks/directives.py --harness gemini", "timeout": 10 }
+        ]
+    }
+}

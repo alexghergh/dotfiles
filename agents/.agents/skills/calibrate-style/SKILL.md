@@ -51,5 +51,5 @@ Render 3-5 fresh B-sides from code facts alone - never by editing the A side - a
 ## Phase 4: encode
 
 - Exemplars into the public AGENTS.md, privacy-reframed, one lesson per pair.
-- Distilled rules into `~/.claude/directives.md` (re-injected every prompt). Rotation policy: the top current corrections live in directives.md; rules the model has internalized graduate into AGENTS.md prose; stale ones retire. Keep directives.md under ~15 lines.
+- Distilled rules into `~/.agents/directives.md` (re-injected every prompt). Rotation policy: the top current corrections live in directives.md; rules the model has internalized graduate into AGENTS.md prose; stale ones retire. Keep directives.md under ~15 lines.
 - Propose the diffs one file at a time; the user approves each.
