@@ -1,0 +1,61 @@
+/* Light mode for the AnuPpuccin theme in Primary's warm palette, the same as
+   Thunderbird's (see palette/README.md); dark mode is left to AnuPpuccin.
+
+   Needs AnuPpuccin with its default "Force Custom Accents" on, and one Style
+   Settings choice, which a snippet can't set: Rainbow folders -> Rainbow style
+   "Full" */
+
+/* AnuPpuccin's color slots, as "r, g, b"; the bright slots hold Primary's
+   red, orange, yellow, green, blue and purple at their two deepest steps */
+body.theme-light {
+  --ctp-custom-rosewater: 175, 55, 4; /* #af3704, bold text */
+  --ctp-custom-flamingo: 223, 69, 58; /* #df453a */
+  --ctp-custom-pink: 217, 116, 109; /* #d9746d */
+  --ctp-custom-mauve: 116, 69, 150; /* #744596 */
+  --ctp-custom-red: 191, 63, 54; /* #bf3f36 */
+  --ctp-custom-maroon: 154, 34, 25; /* #9a2219 */
+  --ctp-custom-peach: 215, 92, 40; /* #d75c28, the accent */
+  --ctp-custom-yellow: 215, 151, 25; /* #d79719 */
+  --ctp-custom-green: 50, 149, 98; /* #329562 */
+  --ctp-custom-teal: 26, 122, 79; /* #1a7a4f, italic text */
+  --ctp-custom-sky: 42, 144, 203; /* #2a90cb */
+  --ctp-custom-sapphire: 34, 114, 155; /* #22729b, highlights */
+  --ctp-custom-blue: 10, 73, 118; /* #0a4976 */
+  --ctp-custom-lavender: 159, 114, 187; /* #9f72bb */
+  --ctp-custom-text: 67, 46, 20; /* #432e14 */
+  --ctp-custom-subtext1: 101, 81, 52; /* #655134 */
+  --ctp-custom-subtext0: 123, 98, 66; /* #7b6242 */
+  --ctp-custom-overlay2: 131, 107, 73; /* #836b49 */
+  --ctp-custom-overlay1: 157, 128, 98; /* #9d8062 */
+  --ctp-custom-overlay0: 183, 157, 123; /* #b79d7b */
+  --ctp-custom-surface2: 207, 182, 150; /* #cfb696 */
+  --ctp-custom-surface1: 227, 212, 191; /* #e3d4bf */
+  --ctp-custom-surface0: 234, 220, 200; /* #eadcc8 */
+  --ctp-custom-base: 250, 244, 234; /* #faf4ea, page */
+  --ctp-custom-mantle: 245, 236, 223; /* #f5ecdf, sidebars */
+  --ctp-custom-crust: 237, 223, 204; /* #eddfcc, title and tab bars */
+
+  /* full rainbow folders as soft tints with brown names, instead of solid
+     colors with cream names; AnuPpuccin's own opacity setting would change
+     dark mode too */
+  --anp-rainbow-folder-bg-opacity: 0.3;
+  --anp-full-rainbow-text-inverted: rgb(var(--ctp-text));
+}
+
+/* the accent (links, cursor, checkboxes, selection) is Primary's orange,
+   whatever light accent is picked in Style Settings; AnuPpuccin picks it with
+   `.theme-light.anuppuccin-accent-toggle.ctp-accent-light-*`, so this repeats
+   `.theme-light` to outrank it, as AnuPpuccin does itself */
+body.theme-light.theme-light.anuppuccin-accent-toggle {
+  --ctp-accent: var(--ctp-peach);
+}
+
+/* cycle through Primary's six hues instead of AnuPpuccin's eleven slots, which
+   repeat each hue in two shades side by side (red and maroon, green and teal);
+   the counting starts at 2 as in AnuPpuccin's own rules */
+.theme-light :is(.nav-folder-children, .nav-files-container > div) > .nav-folder:nth-child(6n+2) { --rainbow-folder-color: var(--ctp-red); }
+.theme-light :is(.nav-folder-children, .nav-files-container > div) > .nav-folder:nth-child(6n+3) { --rainbow-folder-color: var(--ctp-peach); }
+.theme-light :is(.nav-folder-children, .nav-files-container > div) > .nav-folder:nth-child(6n+4) { --rainbow-folder-color: var(--ctp-yellow); }
+.theme-light :is(.nav-folder-children, .nav-files-container > div) > .nav-folder:nth-child(6n+5) { --rainbow-folder-color: var(--ctp-green); }
+.theme-light :is(.nav-folder-children, .nav-files-container > div) > .nav-folder:nth-child(6n+6) { --rainbow-folder-color: var(--ctp-sapphire); }
+.theme-light :is(.nav-folder-children, .nav-files-container > div) > .nav-folder:nth-child(6n+7) { --rainbow-folder-color: var(--ctp-mauve); }

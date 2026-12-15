@@ -105,6 +105,40 @@ needed on a new machine if restoring through the above route.
 recurring event in a calendar (official thunderbird still has this feature
 marked as "not implemented", though it may arrive at some point).
 
+### Colorschemes
+
+In order to make applications more uniform in their UI and colorschemes, there's
+a generic palette (see `palette/README.md`) which some applications use.
+
+#### Thunderbird
+
+Thunderbird uses the palette through `chrome/palette.css` in its profile, which
+`chrome/userChrome.css` imports. Both files come with the `thunderbird` Stow
+package, so there is nothing to set up by hand. See the Thunderbird section
+above for moving the rest of the profile.
+
+#### Obsidian
+
+Obsidian's light mode uses this desktop palette through the AnuPpuccin theme and
+one CSS snippet, `obsidian/snippets/primary-light.css`. The vault's settings
+live inside the vault (`.obsidian/`), so this isn't stowed. On a new install:
+
+1. Install the AnuPpuccin theme and the Style Settings plugin from Obsidian's
+   community lists.
+2. Link the snippet into the vault, then turn it on in Settings -> Appearance ->
+   CSS snippets:
+
+       ln -s obsidian/snippets/primary-light.css "<vault>/.obsidian/snippets/"
+
+3. In Style Settings -> AnuPpuccin -> Rainbow Folders, set Rainbow style to
+   "Full".
+4. Set the interface and text fonts to Inter (Settings -> Appearance -> Font).
+   Leave AnuPpuccin's two editor fonts empty (Style Settings -> AnuPpuccin ->
+   Typography), so the editor follows the text font.
+
+The snippet sets every light-mode color itself; leave AnuPpuccin's Color
+Overrides in Style Settings empty, or they compete with it.
+
 ### Fonts
 
 The `fonts` Stow package only carries the custom icon font and the fontconfig
