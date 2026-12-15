@@ -158,7 +158,9 @@ function fish_greeting
     # print the regular greeting + the other elements
     echo -s \
         (set_color $logo_color) "><(((('> " \
-        (set_color $greeting_color) $greeting " " \
+        (set_color $greeting_color) $greeting " "
+    echo -s
+    echo -s \
         (set_color $meta_color) "(" \
         (set_color --dim $status_color) $is_login " " $is_interactive \
         (set_color $meta_color) ") - " \
