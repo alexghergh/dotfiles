@@ -63,129 +63,12 @@ local function args_list()
     end
 end
 
--- codecompanion statusline symbols for AI agents: chat ready, pending tool approval, thinking spinner
-local cc_symbols = require('shared.glyphs').codecompanion
-
--- codecompanion statusline provider; shows information on active / running AI chat sessions
--- see also lua/modules/ai.lua
-local function codecompanion_status()
-    local gl = require('galaxyline')
-
-    -- passed from codecompanion code
-    local cc_status = gl.galaxyline_code_companion_buffer_status
-    if type(cc_status) ~= 'table' then
-        return ' '
-    end
-
-    -- this needs to be global to preserve state across function calls
-    gl.spinner_idxs = gl.spinner_idxs or {}
-
-    -- keep track of active buffers
-    local active_buffers = {}
-
-    -- first, iterate the one off's; these are transient llm calls,
-    -- like inline and cmd interactions
-    local one_offs_spinners = {}
-    for bufnr, val in pairs(cc_status.one_off or {}) do
-        if val == 1 then
-            local idx = gl.spinner_idxs[bufnr] or 1
-            one_offs_spinners[#one_offs_spinners + 1] = cc_symbols.spinner[idx]
-            active_buffers[bufnr] = true
-        end
-    end
-
-    -- second, iterate the active open chats (sort by bufnr first, to respect codecompanion cycle
-    -- order with `{` and `}`), for which we want to show whether the chat is user-ready, pending
-    -- tool approval, or processing; this kind of chat is persistent until it gets closed by the
-    -- user; the chat whose buffer is currently focused is rendered with a different highlight so
-    -- the active window is unmistakable
-    local open_chats_spinners = {}
-    local focused_bufnr = vim.api.nvim_get_current_buf()
-
-    -- sort by buf id
-    local chat_bufnrs = {}
-    for bufnr, _ in pairs(cc_status.chat or {}) do
-        chat_bufnrs[#chat_bufnrs + 1] = bufnr
-    end
-    table.sort(chat_bufnrs)
-
-    -- chat[bufnr] enum shape (set by lua/modules/ai.lua):
-    -- 0 = ready, 1 = processing, 2 = pending tool approval
-    for ordinal, bufnr in ipairs(chat_bufnrs) do
-        local val = cc_status.chat[bufnr]
-        local symbol
-        if val == 2 then
-            symbol = cc_symbols.pending_tool_approval
-        elseif val == 1 then
-            local idx = gl.spinner_idxs[bufnr] or 1
-            symbol = cc_symbols.spinner[idx]
-            active_buffers[bufnr] = true
-        else
-            symbol = cc_symbols.chat_ready
-        end
-
-        -- pad entries so entry width stays equal and entries don't shift/jiggle; the focused chat
-        -- entry is highlighted (see lua/modules/colorschemes.lua)
-        symbol = ' ' .. tostring(ordinal) .. ' ' .. symbol .. ' '
-        if bufnr == focused_bufnr then
-            symbol = '%#CodeCompanionChatFocusedStatusLine#' .. symbol .. '%#StatusLineColor3#'
-        end
-
-        open_chats_spinners[#open_chats_spinners + 1] = symbol
-    end
-
-    -- delete old inactive spinners; important for transient stuff
-    for bufnr, _ in pairs(gl.spinner_idxs) do
-        if not active_buffers[bufnr] then
-            gl.spinner_idxs[bufnr] = nil
-        end
-    end
-
-    -- this asynchronously calls itself to update the status line symbols;
-    -- if there's no active spinners, or a timer is already running, skip
-    if gl.llm_symbol_timer == nil and next(active_buffers) ~= nil then
-        gl.llm_symbol_timer = vim.defer_fn(function()
-            local any_active = false
-            for bufnr, _ in pairs(active_buffers) do
-                any_active = true
-                local idx = gl.spinner_idxs[bufnr] or 1
-                gl.spinner_idxs[bufnr] = (idx % #cc_symbols.spinner) + 1
-            end
-            if any_active then
-                gl.load_galaxyline()
-            end
-            gl.llm_symbol_timer = nil
-        end, 120)
-    end
-
-    -- the terminal tab title spins with the running buffer with the lowest bufnr, so the frame
-    -- doesn't jump between buffers; see lua/modules/ai.lua
-    local title_bufnr
-    for bufnr, _ in pairs(active_buffers) do
-        title_bufnr = math.min(title_bufnr or bufnr, bufnr)
-    end
-    gl.set_title_spinner(title_bufnr and cc_symbols.spinner[gl.spinner_idxs[title_bufnr] or 1])
-
-    -- finally, return the status line symbols
-    local out = ''
-    if #one_offs_spinners > 0 then
-        out = table.concat(one_offs_spinners, '  ')
-    end
-    if #open_chats_spinners > 0 then
-        if out ~= '' then
-            out = out .. ' | '
-        end
-        out = out .. table.concat(open_chats_spinners)
-    end
-
-    return out .. ' '
-end
-
 return {
     {
         'nvimdev/galaxyline.nvim',
         config = function(_, opts)
-            local gl = require('galaxyline')
+            require('shared.agent_statusline').setup()
+
             local gls = require('galaxyline').section
             local condition = require('galaxyline.condition')
             local separators = sep(separator_style)
@@ -288,15 +171,13 @@ return {
             --
             local right_statusline_section = {
                 {
-                    CodeCompanion = {
-                        provider = codecompanion_status,
-                        highlight = 'StatusLineColor3',
-                    },
-                },
-                {
-                    EmptySpace4 = {
+                    -- galaxyline escapes highlight switches in provider output, but inserts the
+                    -- right section's separator verbatim before the padding
+                    AgentStatus = {
                         provider = padding,
                         highlight = 'StatusLineColor3',
+                        separator = [[%{%v:lua.require'shared.agent_statusline'.render()%}]],
+                        separator_highlight = 'StatusLineColor3',
                     },
                 },
                 {
@@ -350,45 +231,6 @@ return {
             gls.left = left_statusline_section
             gls.mid = middle_statusline_section
             gls.right = right_statusline_section
-
-            -- this is a workaround for galaxyline's highlight rendering in the statusline;
-            -- galaxyline wraps every provider's output in `%{luaeval(...)}`, which makes vim escape
-            -- `%` items in the result, so an embedded `%#group#` highlight switch would render as
-            -- literal text rather than switching highlight groups; nvim _does_ have the `%{%...%}`
-            -- form whose result is re-interpreted as statusline format, so we post-process the
-            -- generated statusline and rewrite just the CodeCompanion section to use that form
-            local cc_needle = [[%{luaeval('require("galaxyline").component_decorator')("CodeCompanion")}]]
-            local cc_fixed = [[%{%luaeval('require("galaxyline").component_decorator')("CodeCompanion")%}]]
-            local function patch_codecompanion_in_statusline()
-                for _, win in ipairs(vim.api.nvim_list_wins()) do
-                    local sl = vim.api.nvim_get_option_value('statusline', { win = win })
-                    if sl and sl ~= '' and not sl:find(cc_fixed, 1, true) and sl:find(cc_needle, 1, true) then
-                        local new_sl = (
-                            sl:gsub(vim.pesc(cc_needle), function()
-                                return cc_fixed
-                            end)
-                        )
-                        vim.api.nvim_set_option_value('statusline', new_sl, { win = win })
-                    end
-                end
-            end
-
-            -- galaxyline writes vim.wo.statusline in two paths: the regular redraw path (very badly
-            -- named `init_colorscheme()`) and an inactive window cached redraw path; wrap both so
-            -- the patch runs correctly on either path
-            local orig_init_colorscheme = gl.init_colorscheme
-            gl.init_colorscheme = function(...)
-                local ret = orig_init_colorscheme(...)
-                patch_codecompanion_in_statusline()
-                return ret
-            end
-            local orig_inactive = gl.inactive_galaxyline
-            gl.inactive_galaxyline = function(...)
-                local ret = orig_inactive(...)
-                patch_codecompanion_in_statusline()
-                return ret
-            end
-            patch_codecompanion_in_statusline()
         end,
     },
 
