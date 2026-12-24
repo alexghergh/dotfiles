@@ -13,3 +13,6 @@ require('core.keymaps')
 
 -- built-in diagnostics setup
 require('core.diagnostics')
+
+-- setup for agent notifications and terminal tab titles
+require('shared.agent_notifications').setup()

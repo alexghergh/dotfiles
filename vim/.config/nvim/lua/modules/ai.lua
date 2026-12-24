@@ -1,225 +1,566 @@
 local glyphs = require('shared.glyphs').codecompanion
 
--- Helper Methods
+-- organization of the file is as follows: logic is extracted into separate methods up at the top,
+-- while the actual configuration that lazy requires is at the very bottom and uses the extracted
+-- logic
 
---- Chat UI/UX --------------------------------------------------------------
+--- Agent session interface integration -------------------------------------
 
--- separator chunks spreading the `prefix`1 .. `prefix`<n> highlight ramp over `width` cells
-local function ramp_separator_chunks(separator, width, prefix)
-    local steps = 0
-    while vim.fn.hlexists(prefix .. (steps + 1)) == 1 do
-        steps = steps + 1
+-- integration with the shared helpers (lua/shared/agent_{notifications,statusline}.lua) for
+-- statusline, wezterm tab title and desktop notifications; CodeCompanion pushes agent state into
+-- those interfaces, and then they take care of updating visual state, pushing notifications to the
+-- desktop etc.
+
+-- agent session handle, for the interface between the agent's session and the downstream consumers
+local session_handle = require('shared.agent_sessions').register({
+    name = 'codecompanion',
+    is_visible = function(bufnr)
+        return vim.fn.bufwinid(bufnr) ~= -1
+    end,
+    is_focused = function(bufnr)
+        local chat = require('codecompanion').buf_get_chat(0)
+        return chat ~= nil and chat.bufnr == bufnr
+    end,
+    open = function(bufnr)
+        require('codecompanion').restore(bufnr)
+    end,
+})
+
+-- capture the response as it streams for the desktop notification; this only captures the output,
+-- whenever present (not reasoning and not tool calls); a hook such as `RequestFinished` cannot be
+-- used, for HTTP adapters, because it files before the response is saved to the chat history
+local function capture_response(chat)
+    chat._output_chunks = {}
+    if chat._original_add_buf_message then
+        return
     end
 
-    steps = math.min(steps, width)
+    chat._original_add_buf_message = chat.add_buf_message
+    chat.add_buf_message = function(self, data, opts)
+        if opts and opts.type == self.MESSAGE_TYPES.LLM_MESSAGE and type(data.content) == 'string' then
+            table.insert(self._output_chunks, data.content)
+        end
+        return self._original_add_buf_message(self, data, opts)
+    end
+end
 
-    local chunks = {}
+-- a queued prompt can fire RequestStarted before the previous prompt fires RequestFinished
+local active_chat_requests = {}
+
+local function on_session_event(ev)
+    local data = ev.data
+    local bufnr = data.bufnr
+    if not bufnr then
+        return
+    end
+
+    if ev.match == 'CodeCompanionChatClosed' then
+        active_chat_requests[bufnr] = nil
+        session_handle:remove_chat(bufnr)
+        return
+    elseif ev.match == 'CodeCompanionRequestStarted' and data.interaction ~= 'chat' then
+        session_handle:start_request(bufnr)
+        return
+    elseif ev.match == 'CodeCompanionRequestFinished' and data.interaction ~= 'chat' then
+        session_handle:finish_request(bufnr)
+        return
+    end
+
+    local chat = require('codecompanion').buf_get_chat(bufnr)
+    if not chat then
+        return
+    end
+
+    local agent = chat.adapter.formatted_name
+    if ev.match == 'CodeCompanionChatCreated' then
+        session_handle:update_chat(bufnr, { agent = agent, state = 'idle' })
+    elseif ev.match == 'CodeCompanionRequestStarted' then
+        active_chat_requests[bufnr] = data.id
+        capture_response(chat)
+        session_handle:update_chat(bufnr, { agent = agent, state = 'working' })
+    elseif ev.match == 'CodeCompanionRequestFinished' and active_chat_requests[bufnr] == data.id then
+        active_chat_requests[bufnr] = nil
+        session_handle:update_chat(bufnr, { agent = agent, state = 'idle' })
+        session_handle:turn_finished(bufnr, {
+            status = data.status,
+            response = table.concat(chat._output_chunks or {}),
+        })
+    elseif ev.match == 'CodeCompanionToolApprovalRequested' then
+        session_handle:update_chat(bufnr, { agent = agent, state = 'waiting' })
+        session_handle:approval_requested(bufnr, { tool = data.name, description = data.args })
+    elseif ev.match == 'CodeCompanionToolApprovalFinished' then
+        -- `View` only opens the diff, and cancellation can finish the request before the approval
+        local session = require('shared.agent_sessions').persistent_chats[session_handle.prefix .. bufnr]
+        if data.choice ~= 'View' and session and session.state == 'waiting' then
+            session_handle:update_chat(bufnr, { agent = agent, state = 'working' })
+        end
+    end
+end
+
+-- listen to events and update the agent session state accordingly, through the handle above
+local function setup_agent_session_interface(group)
+    vim.api.nvim_create_autocmd('User', {
+        group = group,
+        pattern = {
+            'CodeCompanionChatCreated',
+            'CodeCompanionChatClosed',
+            'CodeCompanionRequestStarted',
+            'CodeCompanionRequestFinished',
+            'CodeCompanionToolApprovalRequested',
+            'CodeCompanionToolApprovalFinished',
+        },
+        callback = on_session_event,
+    })
+end
+
+--- Chat display ------------------------------------------------------------
+
+local display = {
+    chat = {
+        auto_scroll = true,
+        fold_context = true,
+        icons = { tool_success = glyphs.chat_ready .. ' ' }, -- same-width cells; the built-in  success and failure icons don't have the same widths
+        -- show_header_separator = true,
+        -- separator = ' ',
+        title = { position = false },
+        -- this disables showing token counts inside the chat buffer area; the input prompt's winbar (see below) does this
+        show_token_count = false,
+        window = {
+            -- controls whether chat buffers appear in regular neovim buffer navigation
+            buflisted = true,
+            --  pertab makes each buffer have its own input prompt, rather than carrying
+            --  a single input prompt around
+            pertab = true,
+        },
+        fold_reasoning = false,
+        input = {
+            -- split chat buffer and input prompt
+            layout = 'split',
+            height = 8,
+        },
+    },
+    diff = {
+        -- controls whether small diffs appear directly in the chat buffer, rather than
+        -- inside the code diff viewer in a floating window
+        threshold_for_chat = 0,
+
+        -- controls the code diff viewer
+        window = {
+            width = function() -- dynamic detection based on window size
+                return vim.o.columns - 30
+            end,
+            height = function()
+                return vim.o.lines - 12
+            end,
+            relative = 'editor',
+            opts = {
+                wrap = false,
+                number = false,
+                relativenumber = false,
+                signcolumn = 'no',
+            },
+        },
+    },
+}
+
+--- Chat headers ------------------------------------------------------------
+
+local header_ns = vim.api.nvim_create_namespace('CodeCompanion-headers')
+local user_message_ns = vim.api.nvim_create_namespace('CodeCompanion-user-messages')
+
+-- how each chat header (for both user and LLM) look like
+local function chat_header_chunks(width, is_user, name, time)
+    local prefix = is_user and 'CodeCompanionChatUser' or 'CodeCompanionChatAgent'
+    local icon = is_user and glyphs.user_header or glyphs.agent_header
+    local label = icon .. ' ' .. name .. '  '
+    local chunks = { { label, prefix .. 'Header' } }
+
+    local remaining = width - vim.api.nvim_strwidth(label)
+    local stamp = time and (' ' .. time .. ' ') or ''
+    if remaining <= #stamp then
+        stamp = ''
+    end
+
+    -- spread the 16 colors from define_codecompanion_chat_header_ramps() (see lua/modules/colorschemes.lua) over the available cells
     local filled = 0
-    for step = 1, steps do
-        local cells = math.floor(width * step / steps) - filled
-        filled = filled + cells
-        if cells > 0 then
-            table.insert(chunks, { string.rep(separator, cells), prefix .. step })
+    for step = 1, 16 do
+        local edge = math.floor((remaining - #stamp) * step / 16)
+        if edge > filled then
+            table.insert(chunks, { glyphs.subhead_separator:rep(edge - filled), prefix .. 'Separator' .. step })
+            filled = edge
         end
     end
 
+    if stamp ~= '' then
+        table.insert(chunks, { stamp, 'CodeCompanionChatHeaderTime' })
+    end
     return chunks
 end
 
---- Notifications -----------------------------------------------------------
-
--- the terminal tab title (OSC 2) is `[marker or spinner ]<titlestring from lua/core/settings.lua>`
-local base_title
-local attention_marker
-local title_spinner -- current spinner frame while a request runs, see set_title_spinner() below
-
-local function refresh_title()
-    base_title = base_title or vim.o.titlestring
-    local prefix = attention_marker or title_spinner
-    vim.o.titlestring = prefix and (prefix .. ' ' .. base_title) or base_title
-    vim.cmd('redrawstatus') -- nvim re-emits a changed title (OSC 2) when it redraws the statusline
+-- decide chat header width after a resize event; exclude the sign, fold and line number columns when sizing the separator
+local function chat_header_width(ui)
+    if not ui:is_visible() then
+        return vim.o.columns
+    end
+    local win = vim.fn.getwininfo(ui.winnr)[1]
+    return win.width - win.textoff
 end
 
--- prefix the terminal tab title with an attention marker
-local function set_attention_marker(marker)
-    -- priority is given to tool approvals, even if another chat finished
-    if attention_marker == glyphs.tool_attention_marker then
+-- reuse the header's extmark when adding the timestamp or resizing the window
+local function draw_chat_header(bufnr, row, width, header, id)
+    return vim.api.nvim_buf_set_extmark(bufnr, header_ns, row, 0, {
+        id = id,
+        end_row = row + 1,
+        invalidate = true,
+        undo_restore = false,
+        virt_text = chat_header_chunks(width, header.is_user, header.name, header.time),
+        virt_text_pos = 'overlay',
+        priority = 4200, -- render-markdown draws the heading icon at 4096
+    })
+end
+
+-- CodeCompanion removes trailing blank lines before appending the reply, so anchor the background to the last nonempty line of the prompt
+local function highlight_user_message(ui, first)
+    local last, col = ui:last()
+    while last > first and col == 0 do
+        last = last - 1
+        col = #vim.api.nvim_buf_get_lines(ui.chat_bufnr, last, last + 1, false)[1]
+    end
+    if last < first or col == 0 then
         return
     end
-    attention_marker = marker
-    refresh_title()
+
+    vim.api.nvim_buf_set_extmark(ui.chat_bufnr, user_message_ns, first, 0, {
+        end_row = last,
+        end_col = col,
+        end_right_gravity = false,
+        line_hl_group = 'CodeCompanionChatUserMessage',
+        invalidate = true,
+        undo_restore = false,
+    })
 end
 
--- remove the attention marker from the terminal tab title, if any
-local function clear_attention_marker()
-    if attention_marker == nil then
-        return
+-- override CodeCompanion's chat headers to distinguish user and agent messages
+local function setup_chat_headers(chat)
+    local ui = chat.ui
+    local width = chat_header_width(ui)
+    -- keep the speaker and time with the extmark, even if the user switches adapters
+    local headers = {}
+    -- extmark ID of the user header awaiting submission
+    local draft
+
+    -- keep CodeCompanion's full label, including the adapter glyph, and replace only the markdown prefix
+    local function header_name(row)
+        local line = vim.api.nvim_buf_get_lines(chat.bufnr, row, row + 1, false)[1]
+        return line and line:match('^## (.+)$')
     end
-    attention_marker = nil
-    refresh_title()
-end
 
--- use the system's notify-send to send a toast notification (either on AI message completion, or on tool approval request)
-local function toast_notify(header, body)
-    local title = 'Neovim AI'
-    local wezterm_available = vim.fn.executable('wezterm') == 1
+    -- CodeCompanion's builder calls this for just the new header when the speaker changes
+    function ui:render_header(row)
+        local name = header_name(row)
+        local is_user = name == self.roles.user
+        local header = { is_user = is_user, name = name }
+        if not is_user then
+            -- ACP replay uses the same builder outside a turn, so only timestamp live replies
+            header.time = chat._turn_in_progress and os.date('%H:%M')
+        end
 
-    -- get the wezterm tab id (unfortunately this is more complicated than a simple translation of pane id -> tab id)
-    local pane_num = tonumber(vim.env.WEZTERM_PANE)
-    if pane_num and wezterm_available then
-        local list_result = vim.system({ 'wezterm', 'cli', 'list', '--format', 'json' }, { text = true }):wait()
+        local id = draw_chat_header(chat.bufnr, row, width, header)
+        headers[id] = header
+        draft = is_user and id or nil
+    end
 
-        -- if wezterm is installed, we have to iterate on the list of results; this is a list of _panes_,
-        -- each with a window id, tab id, and pane id; we have to skip other windows, and we have to count
-        -- the tab number in the current window
-        if list_result.code == 0 then
-            local panes = vim.json.decode(list_result.stdout)
-            local tab_number = 1
-            local last_window_id
-            local last_tab_id
-
-            for _, pane in ipairs(panes) do
-                if pane.window_id ~= last_window_id then
-                    last_window_id = pane.window_id
-                    last_tab_id = pane.tab_id
-                    tab_number = 1
-                elseif pane.tab_id ~= last_tab_id then
-                    last_tab_id = pane.tab_id
-                    tab_number = tab_number + 1
-                end
-
-                if pane.pane_id == pane_num then
-                    title = string.format('%s (tab %d)', title, tab_number)
-                    break
-                end
-            end
+    -- CodeCompanion calls this when it rewrites the entire chat buffer; the single-buffer layout
+    -- writes the first prompt before the builder takes over
+    function ui:render_headers()
+        vim.api.nvim_buf_clear_namespace(chat.bufnr, header_ns, 0, -1)
+        vim.api.nvim_buf_clear_namespace(chat.bufnr, user_message_ns, 0, -1)
+        headers = {}
+        draft = nil
+        if not self.input and header_name(chat.header_line - 1) == self.roles.user then
+            self:render_header(chat.header_line - 1)
         end
     end
+    -- the chat buffer already exists by the time CodeCompanion fires ChatCreated, so call this once at the start
+    ui:render_headers()
 
-    if vim.fn.executable('notify-send') ~= 1 then
-        return
-    end
+    -- the draft's row can move when the split prompt removes the first two blank lines
+    chat:add_callback('on_submitted', function()
+        if draft then
+            local row = vim.api.nvim_buf_get_extmark_by_id(chat.bufnr, header_ns, draft, {})[1]
+            if row then
+                -- update the same header with the time the user sent the message
+                headers[draft].time = os.date('%H:%M')
+                draw_chat_header(chat.bufnr, row, width, headers[draft], draft)
+                highlight_user_message(ui, row + 2) -- skip the header and the blank line below it
+            end
+            draft = nil
+        end
+    end)
 
-    local notify_cmd = {
-        'notify-send',
-        '--app-name',
-        title,
-        '--transient',
-        '--expire-time',
-        '6000',
-        -- always expose a button, but only handle the callback for some configured terminals (like wezterm); see more below
-        '--action',
-        'open=Go to conversation',
-        header,
-        body,
-    }
-
-    -- upon callback, extract whether the button was pressed; if yes, switch
-    -- focus the conversation when the current terminal supports it
-    vim.system(notify_cmd, { text = true }, function(result)
-        if result.code ~= 0 or vim.trim(result.stdout or '') ~= 'open' or not pane_num or not wezterm_available then
+    -- the extmarks track the header rows, so resizing doesn't require scanning the transcript
+    local function resize()
+        if not ui:is_visible() then
             return
         end
+        local new_width = chat_header_width(ui)
+        if width == new_width then
+            return
+        end
+        width = new_width
+        for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(chat.bufnr, header_ns, 0, -1, {})) do
+            local id, row = mark[1], mark[2]
+            draw_chat_header(chat.bufnr, row, width, headers[id], id)
+        end
+    end
 
-        vim.system({ 'wezterm', 'cli', 'activate-pane', '--pane-id', tostring(pane_num) }, { text = true }, function(activate_result)
-            if activate_result.code ~= 0 then
-                return
-            end
+    vim.api.nvim_create_autocmd('WinResized', { group = chat.aug, callback = resize })
 
-            -- only needed on KDE Plasma Wayland as a workaround to focus the Wezterm instance;
-            -- X11 / other compositors like sway etc. support this natively
-            vim.schedule(function()
-                -- the mechanism looks at the wezterm Unix socket, extracts the PID, and
-                -- launches kdotool to focus that specific window in the wayland compositor
-                local gui_pid = (vim.env.WEZTERM_UNIX_SOCKET or ''):match('gui%-sock%-(%d+)$')
-                if
-                    not gui_pid
-                    or vim.env.XDG_SESSION_TYPE ~= 'wayland'
-                    or (vim.env.XDG_CURRENT_DESKTOP or ''):upper():match('KDE') == nil
-                    or vim.fn.executable('kdotool') ~= 1
-                then
-                    return
-                end
-
-                vim.system({ 'kdotool', 'search', '--all', '--pid', gui_pid, '.*', 'windowactivate' }, { text = true })
-            end)
-        end)
-    end)
+    -- reopening a hidden chat can give it a new window without resizing it
+    vim.api.nvim_create_autocmd('User', { group = chat.aug, pattern = 'CodeCompanionChatOpened', callback = resize })
 end
+
+--- Prompt winbar -----------------------------------------------------------
+
+-- group the digits in threes, 123456789 -> 123.456.789
+local function group_digits(tokens)
+    local grouped = tostring(tokens):reverse():gsub('(%d%d%d)', '%1.'):reverse():gsub('^%.', '')
+    return grouped
+end
+
+local function usage_segments(chat)
+    local usage = chat.usage or {}
+    local used, size, cost = usage.used or chat.tokens, usage.size, usage.cost
+    if not used then
+        return {}
+    end
+
+    local segments = {}
+    local text = group_digits(used) .. ' tokens'
+    if size and size > 0 then
+        text = ('%s / %s tokens'):format(group_digits(used), group_digits(size))
+    end
+    table.insert(segments, { text = text, hl = 'CodeCompanionChatStatusTokens' })
+
+    if size and size > 0 then
+        local percentage = ('%.0f%%'):format(100 * used / size)
+        table.insert(segments, { text = percentage, hl = 'CodeCompanionChatStatusModel' })
+    end
+
+    if cost then
+        local amount = cost.currency == 'USD' and ('$%.2f'):format(cost.amount) or ('%.2f %s'):format(cost.amount, cost.currency)
+        table.insert(segments, { text = amount, hl = 'CodeCompanionChatStatusAdapter' })
+    end
+
+    return segments
+end
+
+local function model_segments(chat)
+    local meta = _G.codecompanion_chat_metadata[chat.bufnr]
+    local segments = { { text = meta.adapter.name, hl = 'CodeCompanionChatStatusAdapter' } }
+
+    -- model
+    if meta.adapter.model and meta.adapter.model ~= '' then
+        table.insert(segments, { text = meta.adapter.model, hl = 'CodeCompanionChatStatusModel' })
+    end
+
+    local session_id = chat.acp_connection and chat.acp_connection.session_id
+    if not session_id or session_id == '' or not meta.config_options then
+        return segments
+    end
+
+    local function add_option(label, option)
+        local value = option and (option.name or option.current)
+        if type(value) == 'string' and value ~= '' then
+            table.insert(segments, { text = label .. ': ' .. value, hl = 'CodeCompanionChatStatusOption' })
+        end
+    end
+
+    -- mode / reasoning
+    add_option('mode', meta.config_options.mode)
+    add_option('reasoning', meta.config_options.thought_level)
+    return segments
+end
+
+local function render_segments(segments)
+    local parts = {}
+    for i, segment in ipairs(segments) do
+        local text = segment.text:gsub('%%', '%%%%')
+        parts[i] = ('%%#%s#%s'):format(segment.hl, text)
+    end
+    return table.concat(parts, '%#CodeCompanionChatStatusGap# | ')
+end
+
+-- show usage and model information in the input prompt's winbar (for the split mode) or in the chat
+-- buffer's winbar (for single-buffer mode)
+local function update_prompt_winbar(ev)
+    local bufnr = (ev.data and ev.data.bufnr) or ev.buf
+    local chat = require('codecompanion').buf_get_chat(bufnr)
+    if not chat then
+        return
+    end
+
+    -- spinner / active / working indicator, borrowed from the statusline implementation; the `..ChatStatusAdapter` color is
+    -- a foreground override that always keeps the status non-faded
+    local chat_id = session_handle.prefix .. chat.bufnr
+    local indicator = ("%%#CodeCompanionChatStatusAdapter#%%{v:lua.require'shared.agent_statusline'.render_chat('%s')}%%*"):format(chat_id)
+
+    -- assemble the final winbar
+    local winbar = '   '
+        .. indicator
+        .. '  '
+        .. render_segments(usage_segments(chat))
+        .. '%=%<'
+        .. render_segments(model_segments(chat))
+        .. ' '
+    local target = chat.ui.input and chat.ui.input.bufnr or chat.bufnr
+    for _, win in ipairs(vim.fn.win_findbuf(target)) do
+        vim.wo[win][0].winbar = winbar
+    end
+end
+
+--- UI setup -------------------------------------------------------------------
+
+-- the UI display of the chat buffer window (winbar, headers, etc.)
+local function setup_chat_ui(group)
+    -- chat headers (## Me / ## CodeCompanion)
+    vim.api.nvim_create_autocmd('User', {
+        group = group,
+        pattern = 'CodeCompanionChatCreated',
+        callback = function(ev)
+            setup_chat_headers(require('codecompanion').buf_get_chat(ev.data.bufnr))
+        end,
+    })
+
+    -- prompt winbar: show useful info in the input prompt's winbar (adapter / model / mode /
+    -- reasoning on the right, usage on the left):
+    --   - chat creation / open / clear / stop populate or reset the information
+    --   - adapter / model / acp mode changes update the metadata shown there
+    vim.api.nvim_create_autocmd('User', {
+        pattern = {
+            'CodeCompanionChatCreated',
+            'CodeCompanionChatOpened',
+            'CodeCompanionChatDone',
+            'CodeCompanionChatAdapter',
+            'CodeCompanionChatModel',
+            'CodeCompanionChatACPConfigChanged',
+            'CodeCompanionACPChatRestored',
+            'CodeCompanionACPConnected',
+            'CodeCompanionACPSessionPost', -- after an async session creation is finished
+        },
+        group = group,
+        callback = update_prompt_winbar,
+    })
+end
+
+--- Adapters ----------------------------------------------------------------
+
+-- reasoning extraction for e.g. llama.cpp, vllm, sglang, which have weird locations for reasoning content
+local function parse_reasoning(_, data)
+    local reasoning = data.extra.reasoning or data.extra.reasoning_content
+    if reasoning then
+        data.output.reasoning = { content = reasoning }
+        if data.output.content == '' then
+            data.output.content = nil
+        end
+    end
+    return data
+end
+
+local adapters = {
+    acp = {
+        opts = {
+            show_presets = false, -- only show user-defined adapters
+        },
+        codex = function()
+            return require('codecompanion.adapters').extend('codex', {
+                formatted_name = glyphs.codex .. ' Codex',
+                defaults = {
+                    system_prompt = false,
+                    auth_method = 'chat-gpt', -- 'api-key'|'chat-gpt'
+                },
+                env = { INITIAL_AGENT_MODE = 'read-only' }, -- workaround for broken codex-acp that doesn't properly read config.toml
+            })
+        end,
+        claude_code = function()
+            return require('codecompanion.adapters').extend('claude_code', {
+                formatted_name = glyphs.claude_code .. ' Claude Code',
+                defaults = {
+                    system_prompt = false,
+                },
+                env = {
+                    -- this requires kwallet on kde
+                    CLAUDE_CODE_OAUTH_TOKEN = 'cmd:kwallet-query -r claude_code_oauth -f codecompanion kdewallet',
+                    -- read by the notification hook in claude's settings.json; no desktop popups inside neovim
+                    CLAUDE_NO_DESKTOP_NOTIFY = '1',
+                },
+            })
+        end,
+    },
+    http = {
+        opts = {
+            show_presets = false, -- only show user-defined adapters
+            show_model_choices = true, -- show model choices
+        },
+        fep = function()
+            return require('codecompanion.adapters').extend('openai_compatible', {
+                name = 'upb.fep',
+                formatted_name = 'UPB fep remote',
+                env = {
+                    url = 'http://localhost:34561',
+                    chat_url = '/v1/chat/completions',
+                },
+                handlers = { parse_message_meta = parse_reasoning }, -- correctly format reasoning content if there's any
+            })
+        end,
+        llama_cpp = function()
+            return require('codecompanion.adapters').extend('openai_compatible', {
+                name = 'llama_cpp',
+                formatted_name = 'llama.cpp local',
+                env = {
+                    url = 'http://localhost:11435',
+                    chat_url = '/v1/chat/completions',
+                },
+                handlers = { parse_message_meta = parse_reasoning }, -- correctly format reasoning content if there's any
+            })
+        end,
+    },
+}
 
 --- ACP session management --------------------------------------------------
 
--- determine whether the current chat buffer is "dirty", i.e. has an unsubmitted user text draft
-local function chat_has_user_draft(chat)
-    if not chat or type(chat.header_line) ~= 'number' or not (chat.parsers and chat.parsers.markdown) then
-        return false
-    end
-
-    local ok, drafted = pcall(require('codecompanion.interactions.chat.parser').messages, chat, chat.header_line)
-    if not ok or not drafted or type(drafted.content) ~= 'string' then
-        return false
-    end
-
-    return vim.trim(drafted.content) ~= ''
+---@param chat CodeCompanion.Chat
+local function is_empty_acp_chat(chat)
+    return chat.cycle == 1 and not chat.current_request and not chat.prompt:has_draft()
 end
 
--- on session/list, determine which adapter to use (current chat buffer's adapter if available, or default otherwise)
-local function get_preferred_acp_adapter()
-    local cc = require('codecompanion')
-    local adapters = require('codecompanion.adapters')
-    local config = require('codecompanion.config')
-
-    -- obtain the last chat's adapter, if any
-    local current_chat = cc.last_chat()
-    local current_name = current_chat and current_chat.adapter and current_chat.adapter.type == 'acp' and current_chat.adapter.name
-    if type(current_name) == 'string' and current_name ~= '' then
-        return current_name
-    end
-
-    -- default to the user's default adapter
-    local default_adapter = adapters.resolve(config.interactions.chat.adapter)
-    local default_name = default_adapter and default_adapter.type == 'acp' and default_adapter.name
-    if type(default_name) == 'string' and default_name ~= '' then
-        return default_name
-    end
-
-    return nil
-end
-
--- determine the chat into which to load an ACP resumed session; if the current chat is "dirty"
--- (has history or an unsent user draft), then load into a new chat buffer, and mark it as such
+-- when resuming an ACP session, reuse the ACP chat in this tab if it's empty, otherwise open a new
+-- chat buffer with the same adapter or the configured default
 local function get_target_chat_for_resumed_acp_session()
     local cc = require('codecompanion')
+    local chat = cc.last_chat()
+    local acp = chat and chat.adapter.type == 'acp'
 
-    -- get the last chat and check whether it has history or an unsent user draft message
-    local current_chat = cc.last_chat()
-    if
-        current_chat
-        and current_chat.adapter
-        and current_chat.adapter.type == 'acp'
-        and current_chat.cycle == 1
-        and not chat_has_user_draft(current_chat)
-    then
-        -- if empty chat, then use this chat to resume; didn't create new chat
-        return current_chat, false
+    if acp and not chat.ui:is_visible_non_curtab() and is_empty_acp_chat(chat) then
+        if not chat.ui:is_visible() then
+            -- restore re-opens a chat buffer if it was hidden
+            cc.restore(chat.bufnr)
+        end
+        return chat, false
     end
 
-    -- get the default adapter and create a new chat with it
-    local adapter_name = get_preferred_acp_adapter()
-    if type(adapter_name) ~= 'string' or adapter_name == '' then
+    local adapter = acp and chat.adapter or require('codecompanion.adapters').resolve()
+    if not adapter or adapter.type ~= 'acp' then
         vim.notify('No ACP adapter available for session resume', vim.log.levels.WARN)
         return nil, false
     end
-    local new_chat = cc.chat({
-        params = { adapter = adapter_name },
-    })
+
+    local new_chat = cc.chat({ params = { adapter = adapter.name } })
     if not new_chat then
         vim.notify('Failed to create a new CodeCompanion chat with ACP resumed session', vim.log.levels.ERROR)
-        return nil, false
     end
 
-    -- created a new chat, use that for ACP session resume
-    return new_chat, true
+    return new_chat, new_chat ~= nil
 end
 
 -- ensure the chosen chat has an authenticated and established ACP connection
@@ -234,7 +575,7 @@ local function ensure_acp_connection(chat, close_on_failure)
     -- close new chat if connection failed
     local conn = chat.acp_connection
     if not ok or not conn or not conn:is_connected() then
-        if close_on_failure then
+        if close_on_failure and is_empty_acp_chat(chat) then
             chat:close()
         end
         vim.notify('ACP connection not ready in chat', vim.log.levels.ERROR)
@@ -244,8 +585,7 @@ local function ensure_acp_connection(chat, close_on_failure)
     return true
 end
 
--- invoke CodeCompanion's built-in /resume workflow; uses a new chat if the current chat is not empty;
--- pass { cwd = false } to list the sessions of all directories instead of just the current one
+-- invoke CodeCompanion's built-in /resume workflow; uses a new chat if the current chat is not empty
 local function load_acp_session_by_resume(resume_opts)
     local config = require('codecompanion.config')
     local resume = require('codecompanion.interactions.chat.slash_commands.builtin.resume')
@@ -263,17 +603,16 @@ local function load_acp_session_by_resume(resume_opts)
     -- if resume built-in is not enabled, abort
     local enabled, err = resume.enabled(chat)
     if enabled == false then
-        if is_new_chat then
+        if is_new_chat and is_empty_acp_chat(chat) then
             chat:close()
         end
         vim.notify(err, vim.log.levels.WARN)
         return false
     end
 
-    -- forward the cwd scope to the built-in through its slash command config
     local cmd_config = config.interactions.chat.slash_commands['resume']
-    if resume_opts and resume_opts.cwd ~= nil then
-        cmd_config = vim.tbl_deep_extend('force', {}, cmd_config, { opts = { cwd = resume_opts.cwd } })
+    if resume_opts then
+        cmd_config = vim.tbl_deep_extend('force', cmd_config, { opts = resume_opts })
     end
 
     -- execute the built-in resume command
@@ -285,47 +624,6 @@ local function load_acp_session_by_resume(resume_opts)
         })
         :execute()
 
-    return true
-end
-
--- load a session into the given chat via session/load, replaying its history into the buffer
-local function load_session_into_chat(chat, is_new_chat, session_id)
-    local conn = chat.acp_connection
-    if not conn or not conn:can_load_session() then
-        if is_new_chat then
-            chat:close()
-        end
-        vim.notify('Current ACP agent does not support session/load', vim.log.levels.WARN)
-        return false
-    end
-
-    -- collect the conversation history replay
-    local updates = {}
-    local ok = conn:load_session(session_id, {
-        on_session_update = function(update)
-            table.insert(updates, update)
-        end,
-    })
-    if not ok then
-        if is_new_chat then
-            chat:close()
-        end
-        vim.notify('session/load failed', vim.log.levels.ERROR)
-        return false
-    end
-
-    -- setup the chat session and update metadata
-    require('codecompanion.interactions.chat.acp.handler').new(chat):ensure_session()
-    require('codecompanion.interactions.chat.acp.render').restore_session(chat, updates)
-    require('codecompanion.interactions.chat.acp.commands').link_buffer_to_session(chat.bufnr, conn.session_id)
-    chat:update_metadata()
-
-    vim.notify('ACP session loaded: ' .. session_id, vim.log.levels.INFO)
-
-    require('codecompanion.utils').fire(
-        'ACPChatRestored',
-        { bufnr = chat.bufnr, id = chat.id, session_id = conn.session_id, title = chat.title }
-    )
     return true
 end
 
@@ -346,10 +644,13 @@ local function load_acp_session_by_id(session_id)
     -- obtain the target chat into which to load the session; either this chat or new chat
     local chat, is_new_chat = get_target_chat_for_resumed_acp_session()
     if not chat or not ensure_acp_connection(chat, is_new_chat) then
-        return false
+        return
     end
 
-    return load_session_into_chat(chat, is_new_chat, session_id)
+    local ok = chat:load_acp_session({ session_id = session_id })
+    if not ok and is_new_chat and is_empty_acp_chat(chat) then
+        chat:close()
+    end
 end
 
 -- show the ACP session id for the current chat
@@ -373,13 +674,14 @@ end
 -- delete the current chat's ACP session on the agent, then close the chat buffer
 local function delete_current_acp_session()
     -- get the current chat
-    local chat = require('codecompanion').last_chat()
+    local cc = require('codecompanion')
+    local chat = cc.buf_get_chat(0) or cc.last_chat()
     if not chat or not chat.acp_connection then
         return vim.notify('No active ACP CodeCompanion chat', vim.log.levels.WARN)
     end
 
     local conn = chat.acp_connection
-    if not conn:is_connected() or not conn.session_id then
+    if not conn:is_connected() then
         return vim.notify('No ACP session yet connected', vim.log.levels.WARN)
     end
 
@@ -388,23 +690,20 @@ local function delete_current_acp_session()
     end
 
     local session_id = conn.session_id
-    if vim.fn.confirm(string.format('Delete ACP session %s?', session_id), '&Yes\n&No', 2) ~= 1 then
+    local prompt = string.format('Delete ACP session %s and close the chat? Any unsent text will be lost.', session_id)
+    if vim.fn.confirm(prompt, '&Yes\n&No', 2) ~= 1 then
         return
     end
 
     if not conn:session_delete(session_id) then
-        -- both claude and codex agents only persist a session once it has a first message, so
-        -- deleting a chat without any prompts fails with "session not found"
-        return vim.notify('session/delete failed (sessions with no messages are not persisted at all)', vim.log.levels.ERROR)
+        return vim.notify('Failed to delete ACP session: ' .. session_id, vim.log.levels.ERROR)
     end
 
     vim.notify('ACP session deleted: ' .. session_id, vim.log.levels.INFO)
-
-    -- close the chat exactly like the buffer-local <C-c> keymap does
-    require('codecompanion.interactions.chat.keymaps').close.callback(chat)
+    chat:close({ switch_to_next = true })
 end
 
---- Chat keymaps ------------------------------------------------------------
+--- Chat actions ------------------------------------------------------------
 
 -- goto file action using gf in codecompanion chat buffers; this looks at whether there exists a
 -- window on the left of the chat, and if yes reuses that, otherwise opens new split on the left
@@ -444,10 +743,26 @@ local function parse_markdown_file_path()
     end
 end
 
+-- overwrite gf to accept markdown github-style file + line number paths
+-- e.g. [file.lua](path/to/file.lua#L32)
+local function goto_file_under_cursor()
+    local path, lnum = parse_markdown_file_path()
+    if not path then
+        return
+    end
+
+    -- use the above overwritten goto_file_action callback
+    require('codecompanion.config').interactions.chat.opts.goto_file_action(path)
+
+    -- move to correct line in file, if any
+    vim.api.nvim_win_set_cursor(0, { math.min(lnum or 1, vim.api.nvim_buf_line_count(0)), 0 })
+end
+
 -- adapter picker for ga in codecompanion chat buffers; switches the adapter only, without chaining into the model picker
 local function change_adapter_override(chat)
-    local config = require('codecompanion.config')
+    local adapter_ui = require('codecompanion.adapters.ui')
     local change_adapter = require('codecompanion.interactions.chat.keymaps.change_adapter')
+    local config = require('codecompanion.config')
     local utils = require('codecompanion.utils')
 
     if config.display.chat.show_settings then
@@ -455,35 +770,234 @@ local function change_adapter_override(chat)
     end
 
     local current_adapter = chat.adapter.name
-    local adapters_list = change_adapter.get_adapters_list(current_adapter)
 
-    vim.ui.select(adapters_list, {
-        prompt = 'Select Adapter',
-        kind = 'codecompanion.nvim',
-        format_item = function(item)
-            if current_adapter == item then
-                return '* ' .. item
+    adapter_ui.select_adapter({
+        current = current_adapter,
+        on_choice = function(selected_adapter)
+            if not selected_adapter then
+                return
             end
-            return '  ' .. item
+
+            local function on_adapter_ready()
+                if not chat.opts.ignore_system_prompt then
+                    change_adapter.update_system_prompt(chat)
+                end
+            end
+
+            if current_adapter ~= selected_adapter then
+                chat:change_adapter({ adapter = selected_adapter, callback = on_adapter_ready })
+            else
+                return on_adapter_ready()
+            end
         end,
-    }, function(selected_adapter)
-        if not selected_adapter then
+    })
+end
+
+local function make_only_window(chat)
+    local ui = chat.ui
+    -- if not split mode, then regular <ctrl-w>+o behavior
+    if not ui.input then
+        return vim.cmd.only()
+    end
+
+    -- otherwise, close every other window except the input prompt and the transcript
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        if win ~= ui.winnr and win ~= ui.input.winnr and vim.api.nvim_win_is_valid(win) then
+            if vim.api.nvim_win_get_config(win).relative == '' then
+                vim.api.nvim_win_close(win, false)
+            end
+        end
+    end
+end
+
+-- show a picker for model / mode / reasoning (last 2 only work for ACP paths)
+local function change_chat_settings()
+    local chat = require('codecompanion').last_chat()
+    if not chat then
+        return
+    end
+
+    local metadata = _G.codecompanion_chat_metadata[chat.bufnr] or {}
+    local options = metadata.config_options or {}
+    local model = metadata.adapter and metadata.adapter.model
+    if type(model) == 'function' then
+        model = model()
+    end
+
+    local function current(option)
+        return option and (option.name or option.current)
+    end
+
+    vim.ui.select({
+        { id = 'model', label = 'model', value = model },
+        { id = 'mode', label = 'mode', value = current(options.mode) },
+        { id = 'thought_level', label = 'reasoning', value = current(options.thought_level) },
+    }, {
+        prompt = 'CodeCompanion settings',
+        format_item = function(item)
+            return string.format('%-15s%s', item.label, item.value and ('  ' .. item.value) or '')
+        end,
+    }, function(item)
+        if not item then
             return
         end
 
-        local function on_adapter_ready()
-            if not chat.opts.ignore_system_prompt then
-                change_adapter.update_system_prompt(chat)
-            end
+        local connection = chat.acp_connection
+
+        -- model works for both ACP and http
+        if item.id == 'model' then
+            return require('codecompanion.adapters.ui').select_model({
+                adapter = chat.adapter,
+                acp_models = connection and connection:get_models(),
+                on_choice = function(model_id)
+                    if model_id then
+                        chat:change_model({ model = model_id })
+                    end
+                end,
+            })
         end
 
-        if current_adapter ~= selected_adapter then
-            chat:change_adapter(selected_adapter, on_adapter_ready)
-        else
-            on_adapter_ready()
+        -- mode and reasoning only work for ACP
+        if chat.adapter.type ~= 'acp' or not connection then
+            return vim.notify('Mode and reasoning are only available for ACP chats', vim.log.levels.WARN)
         end
+
+        for _, option in ipairs(connection:get_config_options()) do
+            if option.category == item.id then
+                return require('codecompanion.interactions.chat.slash_commands.builtin.acp_session_options')
+                    ---@diagnostic disable-next-line: missing-fields
+                    .new({ Chat = chat })
+                    :show_values(option)
+            end
+        end
+        vim.notify('ACP option not available: ' .. item.label, vim.log.levels.WARN)
     end)
 end
+
+--- User commands -----------------------------------------------------------
+
+local function setup_commands()
+    -- expand cc to CodeCompanion in the command line, but only when typing precisely :cc
+    vim.cmd.cnoreabbrev([[<expr> cc getcmdtype() == ':' && getcmdline() ==# 'cc' ? 'CodeCompanion' : 'cc']])
+
+    -- load an ACP session
+    vim.api.nvim_create_user_command('CodeCompanionSessionLoad', function(session)
+        load_acp_session_by_id(session.args)
+    end, { nargs = '?' })
+
+    -- show and copy to clipboard an ACP session id for the current chat
+    vim.api.nvim_create_user_command('CodeCompanionShowSessionId', function()
+        show_and_yank_chat_session_id()
+    end, { nargs = 0 })
+
+    -- delete the current chat's ACP session on the agent
+    vim.api.nvim_create_user_command('CodeCompanionSessionDelete', function()
+        delete_current_acp_session()
+    end, { nargs = 0 })
+end
+
+--- Keymaps -----------------------------------------------------------------
+
+-- keymaps are split in two locations: the chat_keymaps table is what codecompanion internally binds
+-- only to chat buffers, while the global keymaps can be used from any regular buffer; if a new
+-- keymap makes sense globally, add to the second method; if it only makes sense in a codecompanion
+-- chat buffer, add it to the first
+
+local chat_keymaps = {
+    copilot_stats = false, -- interferes with gS jump
+    clear_approvals = false, -- interferes with gt tab movement
+    yolo_mode = false, -- interferes with gt tab movement
+    fold_code = false, -- interferes with gf goto file
+    clear = false, -- interferes with gx open url
+    scroll_chat_up = false, -- interferes with <M-k> movement
+    scroll_chat_down = false, -- interferes with <M-j> movement
+
+    split_left = {
+        modes = { n = '<C-w>L' },
+        description = 'Open a new window to the left of the chat and its input prompt',
+        callback = function()
+            vim.cmd('topleft vnew')
+        end,
+    },
+
+    -- in split mode, a <C-w>o would incorrectly close either the input prompt or the transcript area
+    focus_chat = {
+        modes = { n = { '<C-w>o', '<C-w><C-o>' } },
+        description = 'Keep only the chat and its input prompt',
+        callback = make_only_window,
+    },
+
+    -- override the built-in adapter switch; the built-in always chains into the ACP model picker,
+    -- which replaces the adapter's default model; keep ga for adapter selection only, and expose
+    -- model / mode / reasoning on a separate keymap (<leader>cm; see below); this override copies
+    -- almost word for word the internal functionality
+    change_adapter = {
+        modes = { n = 'ga' },
+        description = '[Adapter] Change adapter',
+        callback = change_adapter_override,
+    },
+
+
+    goto_file_under_cursor = {
+        modes = { n = 'gf' }, -- neovim gf, overrides codecompanion's gR
+        description = 'Open file under cursor, with markdown line awareness',
+        callback = goto_file_under_cursor,
+    },
+}
+
+local function setup_global_keymaps()
+    --- ACP session management keymaps ------------------------------
+
+    -- invoke CodeCompanion's built-in ACP session/list resume picker
+    vim.keymap.set(
+        'n',
+        '<Leader>cl',
+        load_acp_session_by_resume,
+        { desc = 'List and resume Code companion ACP sessions for current adapter' }
+    )
+
+    -- same as above, but across all sessions (all directories)
+    vim.keymap.set('n', '<Leader>cL', function()
+        load_acp_session_by_resume({ cwd = false })
+    end, { desc = 'List and resume Code companion ACP sessions from all directories' })
+
+    vim.keymap.set('n', '<Leader>cs', '<Cmd>CodeCompanionSessionLoad<CR>', { desc = 'Restore Code companion ACP session by session id' })
+
+    vim.keymap.set(
+        'n',
+        '<Leader>ci',
+        '<Cmd>CodeCompanionShowSessionId<CR>',
+        { desc = 'Show current ACP session id for Code companion chat' }
+    )
+
+    vim.keymap.set('n', '<Leader>cD', '<Cmd>CodeCompanionSessionDelete<CR>', { desc = 'Delete current Code companion ACP session' })
+
+    --- Chat keymaps ------------------------------------------------
+
+    -- add code from current visual selection to chat buffer
+    vim.keymap.set('v', 'ga', '<Cmd>CodeCompanionChat Add<CR>', { desc = 'Add code from selection to Code companion chat window' })
+
+    -- chat toggle
+    local cc = require('codecompanion')
+    vim.keymap.set({ 'n', 'v' }, '<Leader>cc', function()
+        cc.toggle_chat({ window_opts = { default = true } })
+    end, { desc = 'Toggle Code companion chat (half-size)' })
+
+    vim.keymap.set({ 'n', 'v' }, '<Leader>cC', function()
+        local chat = cc.last_chat()
+        if vim.fn.winnr('$') > 1 and (not chat or not chat.ui:is_visible()) then
+            vim.cmd.only()
+        end
+        cc.toggle_chat({ window_opts = { layout = 'buffer' } })
+    end, { desc = 'Toggle Code companion chat (full screen)' })
+
+    -- code actions (Companion Do)
+    vim.keymap.set({ 'n', 'v' }, '<Leader>cd', '<Cmd>CodeCompanionActions<CR>', { desc = 'Open Code companion actions' })
+
+    vim.keymap.set('n', '<Leader>cm', change_chat_settings, { desc = 'Open Code companion settings picker' })
+end
+
+--- CodeCompanion lazy.nvim setup -------------------------------------------
 
 return {
     -- LLM code-assistant
@@ -498,199 +1012,33 @@ return {
             'nvim-treesitter/nvim-treesitter',
         },
         opts = {
-            adapters = {
-                acp = {
-                    opts = {
-                        show_presets = false, -- only show user-defined adapters
-                        show_model_choices = true, -- show model choices
-                    },
-                    codex = function()
-                        return require('codecompanion.adapters').extend('codex', {
-                            formatted_name = glyphs.codex .. ' Codex',
-                            defaults = {
-                                timeout = 20000, -- codecompanion's own timeout is 20 seconds for connection init
-                                auth_method = 'chat-gpt', -- 'api-key'|'chat-gpt'
-                            },
-                            env = { INITIAL_AGENT_MODE = 'read-only' },
-                        })
-                    end,
-                    claude_code = function()
-                        return require('codecompanion.adapters').extend('claude_code', {
-                            formatted_name = glyphs.claude_code .. ' Claude Code',
-                            defaults = {
-                                timeout = 20000, -- codecompanion's own timeout is 20 seconds for connection init
-                            },
-                            env = {
-                                -- this requires kwallet on kde
-                                CLAUDE_CODE_OAUTH_TOKEN = 'cmd:kwallet-query -r claude_code_oauth -f codecompanion kdewallet',
-                                -- read by the notification hook in claude's settings.json; no desktop popups inside neovim
-                                CLAUDE_NO_DESKTOP_NOTIFY = '1',
-                            },
-                        })
-                    end,
-                },
-                http = {
-                    opts = {
-                        show_presets = false, -- only show user-defined adapters
-                        show_model_choices = true, -- show model choices
-                    },
-                    fep = function()
-                        return require('codecompanion.adapters').extend('openai_compatible', {
-                            name = 'upb.fep',
-                            formatted_name = 'UPB fep remote',
-                            env = {
-                                url = 'http://localhost:34561',
-                                chat_url = '/v1/chat/completions',
-                            },
-                            handlers = {
-                                -- correctly format reasoning content if there's any
-                                parse_message_meta = function(_, data)
-                                    local extra = data.extra
-
-                                    -- sglang
-                                    if extra.reasoning_content then
-                                        -- codecompanion expects the reasoning tokens in this format
-                                        data.output.reasoning = { content = extra.reasoning_content }
-                                        if data.output.content == '' then
-                                            data.output.content = nil
-                                        end
-                                    end
-
-                                    -- vllm
-                                    if extra.reasoning then
-                                        data.output.reasoning = { content = extra.reasoning }
-                                    end
-                                    return data
-                                end,
-                            },
-                        })
-                    end,
-                    llama_cpp = function()
-                        return require('codecompanion.adapters').extend('openai_compatible', {
-                            name = 'llama_cpp',
-                            formatted_name = 'llama.cpp local',
-                            env = {
-                                url = 'http://localhost:11435',
-                                chat_url = '/v1/chat/completions',
-                            },
-                            handlers = {
-                                -- correctly format reasoning content if there's any
-                                parse_message_meta = function(_, data)
-                                    local extra = data.extra
-                                    if extra.reasoning_content then
-                                        -- codecompanion expect the reasoning tokens in this format
-                                        data.output.reasoning = { content = extra.reasoning_content }
-                                        if data.output.content == '' then
-                                            data.output.content = nil
-                                        end
-                                    end
-                                    return data
-                                end,
-                            },
-                        })
-                    end,
-                    riolab_openai = function()
-                        return require('codecompanion.adapters').extend('openai_responses', {
-                            env = {
-                                -- this requires kwallet on kde
-                                api_key = 'cmd:kwallet-query -r riolab_openai_api_key -f codecompanion kdewallet',
-                            },
-                        })
-                    end,
-                    riolab_anthropic = function()
-                        return require('codecompanion.adapters').extend('anthropic', {
-                            env = {
-                                -- this requires kwallet on kde
-                                api_key = 'cmd:kwallet-query -r riolab_anthropic_api_key -f codecompanion kdewallet',
-                            },
-                        })
-                    end,
-                },
-            },
+            adapters = adapters,
             interactions = {
                 chat = {
-                    adapter = 'claude_code',
-                    variables = {
-                        ['buffer'] = {
-                            opts = {
-                                default_params = 'diff',
-                            },
-                        },
-                    },
+                    adapter = 'claude_code', -- default adapter
                     opts = {
-                        -- go to file action (mapped to gf below); this is just the file path opener method
-                        goto_file_action = goto_file_action,
+                        -- remove default system prompt for http and acp agents; prefer AGENTS.md instructions
+                        system_prompt = '',
 
-                        -- remove default system prompt for acp agents (these usually come with their
-                        -- own, and modifying e.g. AGENTS.md is usually better than system prompt)
-                        system_prompt = function(ctx)
-                            if ctx.adapter and ctx.adapter.type == 'acp' then
-                                return ''
-                            end
-                            return ctx.default_system_prompt
-                        end,
+                        -- go to file action (mapped to gf); this is just the file path opener method
+                        goto_file_action = goto_file_action,
                     },
                     tools = {
                         opts = {
-                            -- remove default tools system prompt
+                            -- remove extra instructions appended to the system prompt regarding tools; doesn't
+                            -- interfere with the tools' descriptions sent alongside their JSON schemas
                             system_prompt = {
                                 enabled = false,
                             },
                         },
                     },
-                    keymaps = {
-                        copilot_stats = false, -- interferes with gS jump
-                        clear_approvals = false, -- interferes with gt tab movement
-                        yolo_mode = false, -- interferes with gt tab movement
-                        fold_code = false, -- interferes with gf goto file
-                        clear = false, -- interferes with gx open url
-                        -- override the built-in adapter switch because it always chains into the ACP model picker, which replaces the
-                        -- adapter default model; keep ga for adapter selection only, and expose model / mode / reasoning on a separate
-                        -- keymap (see below); this method copies almost word for word the internal functionality
-                        change_adapter = {
-                            modes = { n = 'ga' },
-                            description = '[Adapter] Change adapter',
-                            callback = change_adapter_override,
-                        },
-                        -- queue a message mid-stream, while the LLM is streaming; this is NOT a core
-                        -- built-in exposed feature: a local branch implements the functionality
-                        queue_message = {
-                            modes = { n = 'gq' },
-                            description = 'Queue a message during a streaming turn',
-                            callback = 'keymaps.queue_message',
-                        },
-                        goto_file_under_cursor = {
-                            modes = { n = 'gf' }, -- neovim gf, overrides codecompanion's gR
-                            description = 'Open file under cursor, with markdown line awareness',
-                            -- overwrite gf to accept markdown github-style file + line number paths
-                            -- e.g. [file.lua](path/to/file.lua#L32)
-                            callback = function()
-                                local path, lnum = parse_markdown_file_path()
-                                if not path then
-                                    return
-                                end
-
-                                -- use the above overwritten goto_file_action callback
-                                require('codecompanion.config').interactions.chat.opts.goto_file_action(path)
-
-                                -- move to correct line in file, if any
-                                vim.api.nvim_win_set_cursor(0, { math.min(lnum or 1, vim.api.nvim_buf_line_count(0)), 0 })
-                            end,
-                        },
-                    },
+                    keymaps = chat_keymaps,
                 },
                 inline = {
                     adapter = 'llama_cpp',
                 },
                 cmd = {
                     adapter = 'llama_cpp',
-                },
-            },
-            prompt_library = {
-                markdown = {
-                    dirs = {
-                        vim.fs.joinpath(vim.fn.stdpath('config'), 'lua', 'prompts'),
-                    },
                 },
             },
             rules = {
@@ -700,720 +1048,22 @@ return {
                         -- those by themselves anyway
                         autoload = false,
                     },
+                    inline = {
+                        -- http adapters only; see above
+                        autoload = false,
+                    },
                 },
             },
-            display = {
-                action_palette = {
-                    provider = 'telescope',
-                    opts = {
-                        show_preset_prompts = false,
-                        show_prompt_library_builtins = false,
-                    },
-                },
-                chat = {
-                    auto_scroll = true,
-                    fold_context = true,
-                    show_header_separator = true,
-                    separator = ' ',
-                    -- also see the render override below for the chat header token display
-                    token_count = function(tokens, _, cost)
-                        -- group the digits in threes, 123456789 -> 123.456.789
-                        local grouped = tostring(tokens):reverse():gsub('(%d%d%d)', '%1.'):reverse():gsub('^%.', '')
-                        local text = ' ' .. grouped .. ' tokens '
-                        -- the session's cost so far, for agents that report it
-                        if cost then
-                            local amount = cost.currency == 'USD' and ('$%.2f'):format(cost.amount)
-                                or ('%.2f %s'):format(cost.amount, cost.currency)
-                            text = text .. '· ' .. amount .. ' '
-                        end
-                        return text
-                    end,
-                    floating_window = {
-                        width = function() -- dynamic detection based on window size
-                            return vim.o.columns - 30
-                        end,
-                        height = function()
-                            return vim.o.lines - 12
-                        end,
-                        relative = 'editor',
-                        opts = {
-                            wrap = false,
-                            number = false,
-                            relativenumber = false,
-                            signcolumn = 'no',
-                        },
-                    },
-                    window = {
-                        buflisted = true,
-                    },
-                    fold_reasoning = false,
-                },
-                diff = {
-                    threshold_for_chat = 0, -- never show diffs in chat buffer
-                },
-            },
+            display = display,
         },
         config = function(_, opts)
             require('codecompanion').setup(opts)
 
-            -- set this to override _all_ open chat buffers with a specific llm
-            -- vim.g.codecompanion_adapter = 'ollama'
-
             local group = vim.api.nvim_create_augroup('CodeCompanion', {})
-
-            --- Chat UI/UX --------------------------------------------------
-
-            -- override core set_title() to keep the buffer name short; the title can be a
-            -- whole first prompt (codex session/list preview, claude before its generated
-            -- title lands), so the buffer gets the first line cut to 80 characters while the
-            -- registry keeps the full title
-            local chat_class = require('codecompanion.interactions.chat')
-            local chat_registry = require('codecompanion.interactions.shared.registry')
-            function chat_class:set_title(title)
-                self.title = title
-                self.ui.title = title
-                chat_registry.update(self.bufnr, { description = title })
-                local name = vim.trim(title:match('^[^\n]*'))
-                if vim.fn.strchars(name) > 80 then
-                    name = vim.fn.strcharpart(name, 0, 77) .. '...'
-                end
-                pcall(vim.api.nvim_buf_set_name, self.bufnr, name)
-                return self
-            end
-
-            -- nicer display for chat headers ("## Me" / "## CodeCompanion"), replacing the built-in
-            local chat_ui = require('codecompanion.interactions.chat.ui')
-            local cc_config = require('codecompanion.config')
-            local header_ns = vim.api.nvim_create_namespace('CodeCompanion-headers')
-            function chat_ui:render_headers()
-                if not cc_config.display.chat.show_header_separator then
-                    return
-                end
-
-                local llm_role = self.roles.llm
-                if type(llm_role) == 'function' then
-                    llm_role = llm_role(self.adapter)
-                end
-
-                local width = vim.go.columns
-                if self:is_visible() then
-                    width = vim.api.nvim_win_get_width(self.winnr) - vim.fn.getwininfo(self.winnr)[1].textoff
-                end
-
-                local separator = cc_config.display.chat.separator
-
-                vim.api.nvim_buf_clear_namespace(self.chat_bufnr, header_ns, 0, -1)
-
-                for line, content in ipairs(vim.api.nvim_buf_get_lines(self.chat_bufnr, 0, -1, false)) do
-                    -- a reply heading like '## Messages' isn't taken for '## Me'
-                    if
-                        content:match('^## ' .. vim.pesc(self.roles.user) .. '%s*$')
-                        or content:match('^## ' .. vim.pesc(llm_role) .. '%s*$')
-                    then
-                        local col = vim.fn.strwidth(content) - vim.fn.strwidth(separator)
-                        local bar_width = width - col - 1
-                        local lead = math.min(20, math.floor(bar_width / 4))
-                        local bar = ramp_separator_chunks(separator, lead, 'CodeCompanionChatSeparatorLead')
-                        vim.list_extend(bar, ramp_separator_chunks(separator, bar_width - lead, 'CodeCompanionChatSeparatorFade'))
-
-                        vim.api.nvim_buf_set_extmark(self.chat_bufnr, header_ns, line - 1, 0, {
-                            virt_text = { { glyphs.header_cap, 'CodeCompanionChatHeaderCap' } },
-                            virt_text_pos = 'inline',
-                            priority = 100,
-                        })
-                        vim.api.nvim_buf_set_extmark(self.chat_bufnr, header_ns, line - 1, col, {
-                            virt_text_win_col = col + 1,
-                            virt_text = bar,
-                            priority = 100,
-                        })
-                        vim.api.nvim_buf_set_extmark(self.chat_bufnr, header_ns, line - 1, 0, {
-                            end_col = col + 1,
-                            hl_group = 'CodeCompanionChatHeader',
-                        })
-
-                        -- blank out the '## ' marker; render-markdown puts its level-2 icon there at priority 4096
-                        vim.api.nvim_buf_set_extmark(self.chat_bufnr, header_ns, line - 1, 0, {
-                            virt_text = { { '   ', 'CodeCompanionChatHeader' } },
-                            virt_text_pos = 'overlay',
-                            priority = 4200,
-                        })
-                    end
-                end
-            end
-
-            -- draw the "### Reasoning" / "### Response" sub-headers as a glyph + thin separator
-            local subheader_ns = vim.api.nvim_create_namespace('CodeCompanion-subheaders')
-            local SUBHEADER = { REASONING = '### Reasoning', RESPONSE = '### Response' }
-            local subheader_icons = {
-                [SUBHEADER.REASONING] = glyphs.reasoning,
-                [SUBHEADER.RESPONSE] = glyphs.response,
-            }
-            vim.api.nvim_set_decoration_provider(subheader_ns, {
-                on_win = function(_, _, bufnr)
-                    return vim.bo[bufnr].filetype == 'codecompanion'
-                end,
-                on_line = function(_, winid, bufnr, row)
-                    local line = vim.api.nvim_buf_get_lines(bufnr, row, row + 1, false)[1]
-                    local icon = subheader_icons[line]
-                    if not icon then
-                        return
-                    end
-
-                    -- two separators, the title, then separators up to the window's right edge
-                    local separator = glyphs.subhead_separator
-                    local title = string.format(' %s %s ', icon, line:sub(5))
-                    local width = vim.api.nvim_win_get_width(winid) - vim.fn.getwininfo(winid)[1].textoff
-                    local tail = math.max(width - 2 - vim.fn.strdisplaywidth(title), 0)
-
-                    vim.api.nvim_buf_set_extmark(bufnr, subheader_ns, row, 0, {
-                        virt_text = {
-                            { separator:rep(2), 'CodeCompanionChatSubHeaderSeparator' },
-                            { title, 'CodeCompanionChatSubheader' },
-                            { separator:rep(tail), 'CodeCompanionChatSubHeaderSeparator' },
-                        },
-                        virt_text_pos = 'overlay',
-                        -- render-markdown draws its heading icon and background at 4096
-                        priority = 4200,
-                        ephemeral = true,
-                    })
-                end,
-            })
-
-            -- token count display override
-            local tokens_util = require('codecompanion.utils.tokens')
-            tokens_util.display = function(args)
-                vim.api.nvim_buf_clear_namespace(args.bufnr, args.ns_id, 0, -1)
-
-                local query = vim.treesitter.query.get('markdown', 'tokens')
-                local root = args.parser:parse({ args.start_row - 1, -1 })[1]:root()
-                local header
-                for id, node in query:iter_captures(root, args.bufnr, args.start_row - 1, -1) do
-                    if query.captures[id] == 'role' then
-                        header = node
-                    end
-                end
-
-                if not header then
-                    return
-                end
-
-                local _, _, end_row = header:range()
-
-                vim.api.nvim_buf_set_extmark(args.bufnr, args.ns_id, end_row - 1, 0, {
-                    virt_text = { { args.token_str, 'CodeCompanionChatTokens' } },
-                    virt_text_pos = 'eol',
-                    priority = 110,
-                    hl_mode = 'combine',
-                })
-            end
-
-            -- the chat headers are sized to the chat window, so refit them when the window size changes
-            vim.api.nvim_create_autocmd('WinResized', {
-                group = group,
-                callback = function()
-                    for _, entry in ipairs(require('codecompanion').buf_get_chat()) do
-                        local ui = entry.chat.ui
-                        if ui:is_visible() and vim.tbl_contains(vim.v.event.windows, ui.winnr) then
-                            ui:render_headers()
-                        end
-                    end
-                end,
-            })
-
-            -- render-markdown redraws on editor events (TextChanged, CursorMoved, ...), which don't
-            -- fire for text streamed into a chat window that isn't focused; redraw on every change
-            -- instead to the chat buffer, at most once per 100 ms
-            vim.api.nvim_create_autocmd('FileType', {
-                group = group,
-                pattern = 'codecompanion',
-                callback = function(args)
-                    local bufnr = args.buf
-                    if vim.b[bufnr].render_markdown_on_change then
-                        return
-                    end
-                    vim.b[bufnr].render_markdown_on_change = true
-                    local pending = false
-                    vim.api.nvim_buf_attach(bufnr, false, {
-                        on_lines = function()
-                            if pending then
-                                return
-                            end
-                            pending = true
-                            vim.defer_fn(function()
-                                pending = false
-                                if vim.api.nvim_buf_is_valid(bufnr) then
-                                    pcall(require('render-markdown').render, { buf = bufnr })
-                                end
-                            end, 100)
-                        end,
-                    })
-                end,
-            })
-
-            --- Winbar / Statusline -----------------------------------------
-
-            -- show adapter / model / mode / reasoning info in the chat's winbar:
-            --   - chat creation / open / clear / stop populate or reset the information
-            --   - adapter / model / acp mode changes update the metadata shown there
-            vim.api.nvim_create_autocmd({ 'User' }, {
-                pattern = {
-                    'CodeCompanionChatCreated',
-                    'CodeCompanionChatOpened',
-                    'CodeCompanionChatAdapter',
-                    'CodeCompanionChatModel',
-                    'CodeCompanionChatACPConfigChanged',
-                    'CodeCompanionACPChatRestored',
-                    'CodeCompanionACPConnected',
-                    'CodeCompanionACPSessionPost', -- after an async session creation is finished
-                },
-                group = group,
-                callback = function(req)
-                    local bufnr = (req.data and req.data.bufnr) or req.buf
-                    if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
-                        return
-                    end
-
-                    local chat = require('codecompanion').buf_get_chat(bufnr)
-                    if not chat or not (chat.parsers and chat.parsers.markdown) then
-                        return
-                    end
-
-                    -- collect status information segments, with proper highlighting for each
-                    -- see lua/modules/colorschemes.lua for the highlights
-                    local status_segments = {}
-                    local function add_status_segment(text, hl)
-                        if type(text) ~= 'string' or text == '' then
-                            return
-                        end
-                        table.insert(status_segments, { text = text, hl = hl })
-                    end
-
-                    -- if there's an ACP session, we can use model + mode + reasoning info; otherwise just adapter / model name
-                    local label = chat.adapter and chat.adapter.formatted_name
-
-                    -- model
-                    local meta = _G.codecompanion_chat_metadata and _G.codecompanion_chat_metadata[bufnr] or {}
-                    local model = meta.adapter and meta.adapter.model
-                    if type(model) == 'function' then
-                        model = model()
-                    end
-                    if type(model) ~= 'string' or model == '' then
-                        model = nil
-                    end
-
-                    -- adapter + model are available for both http and ACP chats; ACP-only
-                    -- session options like mode / reasoning are handled below
-                    add_status_segment(label, 'CodeCompanionChatStatusAdapter')
-                    add_status_segment(model, 'CodeCompanionChatStatusModel')
-
-                    if
-                        chat.adapter
-                        and chat.adapter.type == 'acp'
-                        and chat.acp_connection
-                        and type(chat.acp_connection.session_id) == 'string'
-                        and chat.acp_connection.session_id ~= ''
-                    then
-                        local config_options = meta.config_options or {}
-
-                        -- mode
-                        local mode = config_options.mode and (config_options.mode.name or config_options.mode.current)
-                        if type(mode) ~= 'string' or mode == '' then
-                            mode = nil
-                        end
-
-                        -- reasoning level
-                        local thought_level = config_options.thought_level
-                            and (config_options.thought_level.name or config_options.thought_level.current)
-                        if type(thought_level) ~= 'string' or thought_level == '' then
-                            thought_level = nil
-                        end
-
-                        add_status_segment(mode and ('mode: ' .. mode), 'CodeCompanionChatStatusOption')
-                        add_status_segment(thought_level and ('reasoning: ' .. thought_level), 'CodeCompanionChatStatusOption')
-                    end
-
-                    -- if no info present, just return
-                    if #status_segments == 0 then
-                        return
-                    end
-
-                    -- overwrite the window's winbar with the segments
-                    local winbar_parts = { '%=' }
-                    for i, segment in ipairs(status_segments) do
-                        if i > 1 then
-                            table.insert(winbar_parts, '%#CodeCompanionChatStatusGap# | ')
-                        end
-                        table.insert(winbar_parts, string.format('%%#%s#%s', segment.hl, segment.text:gsub('%%', '%%%%')))
-                    end
-
-                    local winbar = table.concat(winbar_parts)
-                    for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
-                        pcall(vim.api.nvim_set_option_value, 'winbar', winbar, { win = win })
-                    end
-                end,
-            })
-
-            -- visual statusline indication when an LLM is processing input
-            -- we're actually sending a list of currently open chat buffers; this way
-            -- we can have a status indicator per LLM session; inline and cmd interactions
-            -- also get an indicator, but they're not directly associated with chat buffers,
-            -- they are instead bound to the current (non-CodeCompanion) open buffer
-            local status, gl = pcall(require, 'galaxyline')
-            if status ~= false then
-                -- shape of gl.galaxyline_code_companion_buffer_status (read by statusline.lua):
-                --   - chat[bufnr]    : 0 = ready
-                --                      1 = processing
-                --                      2 = pending tool approval
-                --                      nil = closed
-                --   - one_off[bufnr] : 1 = processing
-                --                      nil = idle/absent
-                local function get_galaxyline_status_table()
-                    if gl.galaxyline_code_companion_buffer_status == nil then
-                        gl.galaxyline_code_companion_buffer_status = {
-                            chat = {},
-                            one_off = {},
-                        }
-                    end
-
-                    local status_table = gl.galaxyline_code_companion_buffer_status
-                    status_table.chat = status_table.chat or {}
-                    status_table.one_off = status_table.one_off or {}
-                    return status_table
-                end
-
-                -- called by the statusline provider on every rebuild with the current spinner
-                -- frame, or nil when no request runs; the title follows the statusline spinner
-                function gl.set_title_spinner(frame)
-                    if frame ~= title_spinner then
-                        title_spinner = frame
-                        refresh_title()
-                    end
-                end
-
-                -- dispatch for the six User events that affect the codecompanion status line info
-                vim.api.nvim_create_autocmd({ 'User' }, {
-                    pattern = {
-                        'CodeCompanionRequestStarted',
-                        'CodeCompanionRequestFinished',
-                        'CodeCompanionChatCreated',
-                        'CodeCompanionChatClosed',
-                        'CodeCompanionToolApprovalRequested',
-                        'CodeCompanionToolApprovalFinished',
-                    },
-                    group = group,
-                    callback = function(req)
-                        local bufnr = req.data and req.data.bufnr
-                        if not bufnr then
-                            return
-                        end
-                        local status_table = get_galaxyline_status_table()
-                        local interaction = req.data.interaction
-
-                        -- on request started / finished, update the status
-                        if req.match == 'CodeCompanionRequestStarted' then
-                            if interaction == 'chat' then
-                                status_table.chat[bufnr] = 1
-                            else
-                                status_table.one_off[bufnr] = 1
-                            end
-                        elseif req.match == 'CodeCompanionRequestFinished' then
-                            if interaction == 'chat' then
-                                status_table.chat[bufnr] = 0
-                            else
-                                status_table.one_off[bufnr] = nil
-                            end
-
-                        -- on chat created, append a new buffer to status;
-                        -- on chat closed, delete the buffer
-                        elseif req.match == 'CodeCompanionChatCreated' then
-                            status_table.chat[bufnr] = 0
-                        elseif req.match == 'CodeCompanionChatClosed' then
-                            status_table.chat[bufnr] = nil
-
-                        -- tool approval mid-turn, pause the spinner; the underlying request is
-                        -- still in flight, so on resolution we go back to processing (1), not ready
-                        elseif req.match == 'CodeCompanionToolApprovalRequested' then
-                            status_table.chat[bufnr] = 2
-                        elseif req.match == 'CodeCompanionToolApprovalFinished' then
-                            -- "View" only opens the diff preview, doesn't resolve the prompt;
-                            -- the 2 -> 1 transition is also guarded because when the user cancels
-                            -- mid-turn on a tool approval, the usual events don't fire
-                            -- correctly; instead, they fire as ToolApprovalFinished
-                            -- _after_ a RequestFinished, so the transitions are wrong
-                            if req.data.choice ~= 'View' and status_table.chat[bufnr] == 2 then
-                                status_table.chat[bufnr] = 1
-                            end
-                        end
-
-                        gl.load_galaxyline()
-                    end,
-                })
-            end
-
-            --- Notifications -----------------------------------------------
-
-            -- for system toast messages, remember whether the current neovim instance
-            -- is focused or not; if it is focused, don't send a toast (used below); also
-            -- clear the emitted OSC 2 attention marker when the user returns focus to the pane
-            vim.api.nvim_create_autocmd({ 'FocusGained', 'FocusLost' }, {
-                group = group,
-                callback = function(ev)
-                    -- global per neovim instance / process, across all windows
-                    vim.g.wezterm_pane_focused = (ev.event == 'FocusGained')
-
-                    -- clear attention marker on wezterm tab on focus gained (user re-enters nvim window)
-                    if vim.g.wezterm_pane_focused then
-                        clear_attention_marker()
-                    end
-                end,
-            })
-
-            -- capture LLM output chunks for notify toasts while the request is still streaming, otherwise there's no way to differentiate
-            -- the output from reasoning / tools, as they get collapsed into a single chat message; works for both http and ACP paths
-            vim.api.nvim_create_autocmd({ 'User' }, {
-                pattern = 'CodeCompanionRequestStarted',
-                group = group,
-                callback = function(req)
-                    local bufnr = req.data and req.data.bufnr
-                    if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
-                        return
-                    end
-
-                    local chat = require('codecompanion').buf_get_chat(bufnr)
-                    if not chat then
-                        return
-                    end
-
-                    chat._toast_output_chunks = {}
-
-                    -- overwrite the built-in add chat message with a wrapper that builds the output LLM response chunks
-                    if chat._toast_original_add_buf_message == nil then
-                        chat._toast_original_add_buf_message = chat.add_buf_message
-                        chat.add_buf_message = function(self, data, options)
-                            if
-                                options
-                                and options.type == self.MESSAGE_TYPES.LLM_MESSAGE
-                                and type(data) == 'table'
-                                and type(data.content) == 'string'
-                                and data.content ~= ''
-                            then
-                                table.insert(self._toast_output_chunks, data.content)
-                            end
-
-                            -- wrapped call
-                            return self._toast_original_add_buf_message(self, data, options)
-                        end
-                    end
-                end,
-            })
-
-            -- on tool approval request or completed turn (works for both http and ACP paths):
-            -- - set the wezterm tab-title attention marker when the pane isn't focused
-            -- - show a system toast when the pane isn't focused or the chat buffer is hidden
-            vim.api.nvim_create_autocmd({ 'User' }, {
-                pattern = {
-                    'CodeCompanionToolApprovalRequested',
-                    'CodeCompanionRequestFinished',
-                },
-                group = group,
-                callback = function(req)
-                    -- set attention marker on wezterm tab when pane is explicitly unfocused
-                    if vim.g.wezterm_pane_focused == false then
-                        local marker = req.match == 'CodeCompanionToolApprovalRequested' and glyphs.tool_attention_marker
-                            or glyphs.finished_attention_marker
-                        set_attention_marker(marker)
-                    end
-
-                    local bufnr = (req.data and req.data.bufnr) or req.buf
-                    local bufinfo = vim.fn.getbufinfo(bufnr)[1] or {}
-
-                    -- if the current neovim instance is not focused or the chat buffer is
-                    -- hidden, send message; otherwise, user sees chat already
-                    if vim.g.wezterm_pane_focused == false or bufinfo.hidden == 1 then
-                        local chat = require('codecompanion').buf_get_chat(bufnr)
-                        if not chat then
-                            return
-                        end
-
-                        local title, body
-
-                        if req.match == 'CodeCompanionToolApprovalRequested' then
-                            title = string.format('⚠️ %s requested tool use', chat.adapter.formatted_name)
-                            body = req.data.name .. (req.data.args ~= nil and ': ' .. req.data.args or '')
-                        elseif req.match == 'CodeCompanionRequestFinished' then
-                            local last_message = ''
-
-                            if type(chat._toast_output_chunks) == 'table' then
-                                -- use the built output chunks (see above autocommand)
-                                last_message = vim.trim(table.concat(chat._toast_output_chunks, ''))
-                            end
-
-                            local max_chars = 200
-                            title = string.format('✅ %s (%s)', req.data.adapter.formatted_name, req.data.status)
-                            body = string.len(last_message) > max_chars and last_message:sub(1, max_chars) .. '..' or last_message
-                        else
-                            return
-                        end
-
-                        toast_notify(title, body)
-                    end
-                end,
-            })
-
-            --- ACP session management --------------------------------------
-
-            -- invoke CodeCompanion's built-in ACP session/list resume picker
-            vim.keymap.set(
-                'n',
-                '<Leader>cl',
-                load_acp_session_by_resume,
-                { desc = 'List and resume Code companion ACP sessions for current adapter' }
-            )
-
-            -- same as above, but across all sessions (all directories)
-            vim.keymap.set('n', '<Leader>cL', function()
-                load_acp_session_by_resume({ cwd = false })
-            end, { desc = 'List and resume Code companion ACP sessions from all directories' })
-
-            -- load an ACP session
-            vim.api.nvim_create_user_command('CodeCompanionSessionLoad', function(session)
-                load_acp_session_by_id(session.args)
-            end, { nargs = '?' })
-
-            vim.keymap.set(
-                'n',
-                '<Leader>cs',
-                '<Cmd>CodeCompanionSessionLoad<CR>',
-                { desc = 'Restore Code companion ACP session by session id' }
-            )
-
-            -- show and copy to clipboard an ACP session id for the current chat
-            vim.api.nvim_create_user_command('CodeCompanionShowSessionId', function()
-                show_and_yank_chat_session_id()
-            end, { nargs = 0 })
-
-            vim.keymap.set(
-                'n',
-                '<Leader>ci',
-                '<Cmd>CodeCompanionShowSessionId<CR>',
-                { desc = 'Show current ACP session id for Code companion chat' }
-            )
-
-            -- delete the current chat's ACP session on the agent
-            vim.api.nvim_create_user_command('CodeCompanionSessionDelete', function()
-                delete_current_acp_session()
-            end, { nargs = 0 })
-
-            vim.keymap.set('n', '<Leader>cD', '<Cmd>CodeCompanionSessionDelete<CR>', { desc = 'Delete current Code companion ACP session' })
-
-            --- Chat keymaps ------------------------------------------------
-
-            -- expand cc to CodeCompanion in the command line, but only for the exact :cc command
-            vim.cmd.cnoreabbrev([[<expr> cc getcmdtype() == ':' && getcmdline() ==# 'cc' ? 'CodeCompanion' : 'cc']])
-
-            -- add code from current visual selection to chat buffer
-            vim.keymap.set('v', 'ga', '<Cmd>CodeCompanionChat Add<CR>', { desc = 'Add code from selection to Code companion chat window' })
-
-            -- chat toggle
-            vim.keymap.set({ 'n', 'v' }, '<Leader>cc', '<Cmd>CodeCompanionChat Toggle<CR>', { desc = 'Toggle Code companion chat' })
-
-            -- code actions (Companion Do)
-            vim.keymap.set({ 'n', 'v' }, '<Leader>cd', function()
-                require('codecompanion').actions({})
-            end, { desc = 'Open Code companion actions' })
-
-            -- show a picker for model / mode / reasoning (last 2 only work for ACP paths)
-            vim.keymap.set('n', '<Leader>cm', function()
-                local chat = require('codecompanion').last_chat()
-                if not chat then
-                    return
-                end
-
-                local metadata = _G.codecompanion_chat_metadata and _G.codecompanion_chat_metadata[chat.bufnr] or {}
-                local config_options = metadata.config_options or {}
-                local entries = {
-                    {
-                        id = 'model',
-                        label = 'model',
-                        value = metadata.adapter and metadata.adapter.model,
-                    },
-                    {
-                        id = 'mode',
-                        label = 'mode',
-                        value = config_options.mode and (config_options.mode.name or config_options.mode.current),
-                    },
-                    {
-                        id = 'thought_level',
-                        label = 'reasoning',
-                        value = config_options.thought_level
-                            and (config_options.thought_level.name or config_options.thought_level.current),
-                    },
-                }
-
-                require('telescope.pickers')
-                    .new({}, {
-                        prompt_title = 'CodeCompanion settings',
-                        finder = require('telescope.finders').new_table({
-                            results = entries,
-                            entry_maker = function(entry)
-                                if type(entry.value) == 'function' then
-                                    entry.value = entry.value()
-                                end
-                                local value = entry.value and ('  ' .. entry.value) or ''
-                                return {
-                                    value = entry,
-                                    display = string.format('%-15s%s', entry.label, value),
-                                    ordinal = table.concat({ entry.label, entry.value or '' }, ' '),
-                                }
-                            end,
-                        }),
-                        previewer = false,
-                        sorter = require('telescope.config').values.generic_sorter({}),
-                        attach_mappings = function(prompt_bufnr)
-                            require('telescope.actions').select_default:replace(function()
-                                local selection = require('telescope.actions.state').get_selected_entry()
-                                require('telescope.actions').close(prompt_bufnr)
-
-                                if not selection or not selection.value then
-                                    return
-                                end
-
-                                -- model works for both ACP and http
-                                if selection.value.id == 'model' then
-                                    require('codecompanion.interactions.chat.keymaps.change_adapter').select_model(chat)
-                                    return
-                                end
-
-                                -- mode and reasoning only work for ACP
-                                if chat.adapter.type ~= 'acp' or not chat.acp_connection then
-                                    vim.notify('Mode and reasoning are only available for ACP chats', vim.log.levels.WARN)
-                                    return
-                                end
-
-                                local config_option
-                                for _, option in ipairs(chat.acp_connection:get_config_options({ exclude_categories = { 'model' } })) do
-                                    if option.category == selection.value.id then
-                                        config_option = option
-                                        break
-                                    end
-                                end
-
-                                if not config_option then
-                                    vim.notify(string.format('ACP option not available: %s', selection.value.label), vim.log.levels.WARN)
-                                    return
-                                end
-
-                                require('codecompanion.interactions.chat.slash_commands.builtin.acp_session_options')
-                                    ---@diagnostic disable-next-line: missing-fields
-                                    .new({ Chat = chat })
-                                    :show_values(config_option)
-                            end)
-
-                            return true
-                        end,
-                    })
-                    :find()
-            end, { desc = 'Open Code companion settings picker' })
+            setup_agent_session_interface(group)
+            setup_chat_ui(group)
+            setup_commands()
+            setup_global_keymaps()
         end,
     },
 }

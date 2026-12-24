@@ -20,9 +20,10 @@ local function chat_order(a, b)
     return a.plugin.name < b.plugin.name
 end
 
+-- advance the spinner in all statuslines and prompt winbars, even when the cursor isn't moving
 local function spin()
     frame = frame % #glyphs.spinner + 1
-    vim.cmd.redrawstatus()
+    vim.cmd.redrawstatus({ bang = true })
 end
 
 -- sort on session changes, since Neovim also evaluates the statusline on cursor movement
@@ -36,6 +37,7 @@ local function refresh()
     end
     table.sort(chats, chat_order)
 
+    -- all chats and one-shot requests share a timer; a chat waiting for approval doesn't need it
     if working and not timer then
         timer = vim.fn.timer_start(120, spin, { ['repeat'] = -1 })
     elseif not working and timer then
@@ -43,29 +45,42 @@ local function refresh()
         timer = nil
         frame = 1
     end
-    vim.cmd.redrawstatus()
+    vim.cmd.redrawstatus({ bang = true })
 end
 
+-- keep the status indicator two cells wide so the text next to it doesn't move when the state changes
+---@param state AgentChatState
+local function chat_symbol(state)
+    if state == 'waiting' then
+        return glyphs.pending_tool_approval
+    elseif state == 'working' then
+        -- the other two glyphs occupy two cells
+        return glyphs.spinner[frame] .. ' '
+    end
+    return glyphs.chat_ready
+end
+
+-- show the status of a single chat in its prompt winbar (see lua/modules/ai.lua);
+-- the ID includes the plugin name, e.g. 'codecompanion:12' for buffer 12
+---@param chat_id string
+function M.render_chat(chat_id)
+    local chat = sessions.persistent_chats[chat_id]
+    return chat and chat_symbol(chat.state) or '  '
+end
+
+-- show one spinner per one-shot request, followed by the numbered chats; the numbers follow the order in which the plugin cycles through chats
 function M.render()
-    local spinner = glyphs.spinner[frame]
     local parts = {}
     if requests > 0 then
-        parts[1] = string.rep(spinner, requests, '  ')
+        parts[1] = string.rep(glyphs.spinner[frame], requests, '  ')
         if #chats > 0 then
             parts[2] = ' | '
         end
     end
 
     for i, chat in ipairs(chats) do
-        local symbol = glyphs.chat_ready
-        if chat.state == 'waiting' then
-            symbol = glyphs.pending_tool_approval
-        elseif chat.state == 'working' then
-            -- the other two glyphs occupy two cells
-            symbol = spinner .. ' '
-        end
-
-        local entry = string.format(' %d %s ', i, symbol)
+        local entry = string.format(' %d %s ', i, chat_symbol(chat.state))
+        -- switching windows can change which chat is focused without triggering AgentStatusChanged
         if chat.plugin.is_focused(chat.id) then
             entry = '%#CodeCompanionChatFocusedStatusLine#' .. entry .. '%#StatusLineColor3#'
         end
@@ -74,6 +89,7 @@ function M.render()
     return table.concat(parts) .. ' '
 end
 
+-- listen for changes to the agent sessions and pick up any requests already running at startup
 function M.setup()
     vim.api.nvim_create_autocmd('User', {
         group = vim.api.nvim_create_augroup('AgentStatusline', { clear = true }),
