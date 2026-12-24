@@ -23,10 +23,18 @@ local function blend(color, base, weight)
     return string.format('#%06x', mixed)
 end
 
--- define `prefix`1 .. `prefix`<steps> as backgrounds running from one color to another
-local function define_background_ramp(prefix, from, to, steps)
-    for step = 1, steps do
-        vim.api.nvim_set_hl(0, prefix .. step, { bg = blend(to, from, (step - 1) / (steps - 1)) })
+-- codecompanion chat headers: fade the line from the role's color to a muted shade of the timestamp
+local function define_codecompanion_chat_header_ramps(spec)
+    local time = spec.CodeCompanionChatHeaderTime
+    local fade = blend(time.fg, time.bg, 0.2)
+    for _, role in ipairs({ 'User', 'Agent' }) do
+        local prefix = 'CodeCompanionChat' .. role
+        local header = spec[prefix .. 'Header']
+        local start = blend(header.fg, header.bg, 0.75)
+        for step = 1, 16 do
+            local fg = blend(fade, start, (step - 1) / 15)
+            vim.api.nvim_set_hl(0, prefix .. 'Separator' .. step, { fg = fg, bg = header.bg })
+        end
     end
 end
 
@@ -143,12 +151,17 @@ local function melange()
         ['CodeCompanionChatStatusAdapter'] = { fg = '#ece1d7', bg = 'None', bold = true },
         ['CodeCompanionChatStatusModel'] = { fg = '#a3a9ce', bg = 'None' },
         ['CodeCompanionChatStatusOption'] = { fg = '#c1a78e', bg = 'None' },
+        ['CodeCompanionChatStatusTokens'] = { fg = blend('#ebc06d', statusline_bg, 0.8), bg = 'None', italic = true },
         ['CodeCompanionChatStatusGap'] = { fg = '#867462', bg = 'None' },
         ['CodeCompanionChatFocusedStatusLine'] = { fg = '#ece1d7', bg = '#3a3f4a', bold = true },
         ['CodeCompanionChatHeader'] = { fg = '#ebc06d', bg = '#3a332e' },
-        ['CodeCompanionChatHeaderCap'] = { fg = '#3a332e', bg = editor_bg },
+        ['CodeCompanionChatUserHeader'] = { fg = '#ebc06d', bg = editor_bg, bold = true },
+        ['CodeCompanionChatUserMessage'] = { bg = '#3a332e' },
+        ['CodeCompanionChatAgentHeader'] = { fg = '#a3a9ce', bg = editor_bg, bold = true },
+        ['CodeCompanionChatHeaderTime'] = { fg = '#c1a78e', bg = editor_bg },
         ['CodeCompanionChatTokens'] = { fg = '#c1a78e', italic = true, bold = true },
-        ['CodeCompanionChatSubheader'] = { fg = '#c1a78e', bg = editor_bg, italic = true },
+        ['CodeCompanionChatReasoningHeader'] = { fg = '#c1a78e', bg = editor_bg, italic = true },
+        ['CodeCompanionChatResponseHeader'] = { fg = '#c1a78e', bg = editor_bg, italic = true },
         ['CodeCompanionChatSubHeaderSeparator'] = { fg = '#867462', bg = editor_bg },
         ['CodeCompanionChatQueuedMessage'] = { fg = '#ece1d7', bg = status2_bg },
         ['CodeCompanionChatQueuedPending'] = { fg = '#c1a78e', bg = '#3a332e', italic = true },
@@ -210,12 +223,18 @@ local function tokyonight()
         ['CodeCompanionChatStatusAdapter'] = { fg = status2_fg, bg = 'None', bold = true },
         ['CodeCompanionChatStatusModel'] = { fg = '#82aaff', bg = 'None' },
         ['CodeCompanionChatStatusOption'] = { fg = '#828bb8', bg = 'None' },
+        ['CodeCompanionChatStatusTokens'] = { fg = blend('#ffc777', statusline_bg, 0.8), bg = 'None', italic = true },
         ['CodeCompanionChatStatusGap'] = { fg = '#3b4261', bg = 'None' },
         ['CodeCompanionChatFocusedStatusLine'] = { fg = '#ece1d7', bg = '#2a2d40', bold = true },
         ['CodeCompanionChatHeader'] = { fg = '#ffc777', bg = '#38343d' },
-        ['CodeCompanionChatHeaderCap'] = { fg = '#38343d', bg = editor_bg },
+        ['CodeCompanionChatUserHeader'] = { fg = '#ffc777', bg = editor_bg, bold = true },
+        ['CodeCompanionChatUserMessage'] = { bg = theme_style == 'light' and '#ebe3dd' or '#302c37' },
+        ['CodeCompanionChatAgentHeader'] = { fg = '#82aaff', bg = editor_bg, bold = true },
+        ['CodeCompanionChatHeaderTime'] = { fg = '#939dbb', bg = editor_bg },
         ['CodeCompanionChatTokens'] = { fg = '#c1a78e', italic = true, bold = true },
-        ['CodeCompanionChatSubheader'] = { fg = '#82aaff', bg = editor_bg, italic = true },
+        ['CodeCompanionChatToolSummary'] = { fg = '#636da6', bg = editor_bg, italic = true },
+        ['CodeCompanionChatReasoningHeader'] = { fg = '#a39bc5', bg = editor_bg, italic = true },
+        ['CodeCompanionChatResponseHeader'] = { fg = '#93b3ee', bg = editor_bg, italic = true },
         ['CodeCompanionChatSubHeaderSeparator'] = { fg = '#3b4261', bg = editor_bg },
         ['CodeCompanionChatQueuedMessage'] = { fg = status2_fg, bg = status2_bg },
         ['CodeCompanionChatQueuedPending'] = { fg = '#828bb8', bg = '#2a2d40', italic = true },
@@ -232,14 +251,6 @@ local _colorscheme_functions_table = {
     ['tokyonight-night'] = tokyonight,
     ['tokyonight-day'] = tokyonight,
 }
-
--- the chat header bar in codecompanion is painted with these ramps: the header background
--- blending into the separator, then the separator fading into the editor background
-local function define_codecompanion_chat_header_ramps(spec)
-    local editor_bg = string.format('#%06x', vim.api.nvim_get_hl(0, { name = 'Normal', link = false }).bg or 0)
-    define_background_ramp('CodeCompanionChatSeparatorLead', spec.CodeCompanionChatHeader.bg, spec.CodeCompanionChatSeparator.bg, 16)
-    define_background_ramp('CodeCompanionChatSeparatorFade', spec.CodeCompanionChatSeparator.bg, editor_bg, 16)
-end
 
 -- run on :colorscheme (re)load
 vim.api.nvim_create_autocmd('ColorScheme', {

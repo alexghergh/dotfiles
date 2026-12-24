@@ -36,7 +36,8 @@ local groups = {
         finished_attention_marker   = { '🟢', widen = true },
 
         -- chat header icons, drawn on the "## Me" / "## CodeCompanion" lines
-        header_cap                  = { '', widen = false },
+        user_header                 = { '▌', widen = false },
+        agent_header                = { '◆', widen = false },
 
         -- chat sub-header icons, drawn on the "### Reasoning" / "### Response" lines
         reasoning                   = { '󰧑', widen = true },
