@@ -1024,10 +1024,19 @@ return {
                     },
                     tools = {
                         opts = {
+                            -- never auto-allow commands from the codecompanion side; also see `run_command` below
+                            approval_mode = 'ask',
+
                             -- remove extra instructions appended to the system prompt regarding tools; doesn't
                             -- interfere with the tools' descriptions sent alongside their JSON schemas
                             system_prompt = {
                                 enabled = false,
+                            },
+                        },
+                        -- never auto-allow commands to run
+                        run_command = {
+                            opts = {
+                                permissions = { always_allow = {} },
                             },
                         },
                     },
