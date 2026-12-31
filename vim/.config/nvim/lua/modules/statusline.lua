@@ -153,7 +153,7 @@ return {
                 },
                 {
                     BufferNumber = {
-                        provider = 'BufferNumber',
+                        provider = vim.api.nvim_get_current_buf,
                         highlight = 'StatusLineColor3',
                     },
                 },
