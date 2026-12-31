@@ -1048,6 +1048,7 @@ return {
                 cmd = {
                     adapter = 'llama_cpp',
                 },
+                code_review = { enabled = false }, -- don't commit random "CodeCompanion review" commits
             },
             rules = {
                 opts = {
