@@ -68,8 +68,8 @@ return {
             'saghen/blink.lib', -- utils
             'L3MON4D3/LuaSnip', -- snippets
             -- completion sources
-            'Kaiser-Yang/blink-cmp-git',
-            'delphinus/cmp-wezterm',
+            'petertriho/cmp-git', -- git/github contents
+            'delphinus/cmp-pane', -- contents from other wezterm panes
         },
         build = function()
             require('blink.cmp').build():pwait()
@@ -192,7 +192,7 @@ return {
                             'buffer',
                             'lazydev',
                             'git',
-                            'wezterm',
+                            'pane',
                         }
                     end
                 end,
@@ -200,10 +200,6 @@ return {
                     lsp = {
                         -- this defaults to 'buffer'; always show both lsp and buffer
                         fallbacks = {},
-                    },
-                    lazydev = {
-                        module = 'lazydev.integrations.blink',
-                        score_offset = 100,
                     },
                     buffer = {
                         min_keyword_length = 3,
@@ -254,61 +250,21 @@ return {
                             return items
                         end,
                     },
+                    lazydev = {
+                        module = 'lazydev.integrations.blink',
+                        score_offset = 100,
+                    },
                     git = {
-                        name = 'Git',
-                        module = 'blink-cmp-git',
-                        -- only fire in commit-like contexts
-                        enabled = function()
-                            return vim.tbl_contains({ 'octo', 'gitcommit', 'markdown' }, vim.bo.filetype)
-                        end,
-                        -- separate github PAT for this command, distinct from the system's gh; requires curl since gh cannot use arbitrary
-                        -- tokens on demand; token stored in kwallet
+                        name = 'git',
+                        module = 'cmp_git.blink',
                         opts = {
-                            git_centers = {
-                                github = {
-                                    issue = {
-                                        get_command = 'curl',
-                                        get_token = function()
-                                            return vim.trim(
-                                                vim.system(
-                                                    { 'kwallet-query', '-r', 'gh_pat', '-f', 'blink-cmp-git', 'kdewallet' },
-                                                    { text = true }
-                                                )
-                                                    :wait().stdout or ''
-                                            )
-                                        end,
-                                    },
-                                    pull_request = {
-                                        get_command = 'curl',
-                                        get_token = function()
-                                            return vim.trim(
-                                                vim.system(
-                                                    { 'kwallet-query', '-r', 'gh_pat', '-f', 'blink-cmp-git', 'kdewallet' },
-                                                    { text = true }
-                                                )
-                                                    :wait().stdout or ''
-                                            )
-                                        end,
-                                    },
-                                    mention = {
-                                        get_command = 'curl',
-                                        get_token = function()
-                                            return vim.trim(
-                                                vim.system(
-                                                    { 'kwallet-query', '-r', 'gh_pat', '-f', 'blink-cmp-git', 'kdewallet' },
-                                                    { text = true }
-                                                )
-                                                    :wait().stdout or ''
-                                            )
-                                        end,
-                                    },
-                                },
-                            },
+                            -- only fire in commit-like contexts
+                            filetypes = { 'octo', 'gitcommit', 'markdown' },
                         },
                     },
-                    wezterm = {
-                        name = 'wezterm',
-                        module = 'blink-cmp-wezterm',
+                    pane = {
+                        name = 'pane',
+                        module = 'blink-cmp-pane',
                         async = true,
                         -- only fire in commit-like contexts
                         enabled = function()
@@ -320,6 +276,16 @@ return {
                                 item.labelDetails = nil
                             end
                             return items
+                        end,
+                    },
+                    -- codecompanion keeps a provider that already exists under this name, so these settings replace that
+                    codecompanion = {
+                        name = 'CodeCompanion',
+                        module = 'codecompanion.providers.completion.blink',
+                        score_offset = 10,
+                        -- a `/` that follows other text is part of a path (`./`, `~/`, `lua/`), not a slash command
+                        should_show_items = function(ctx)
+                            return not ctx.line:sub(1, ctx.bounds.start_col - 1):find('%S/$')
                         end,
                     },
                 },
@@ -334,7 +300,6 @@ return {
                             return cmp.select_prev({ count = 12 })
                         end
                     end,
-
                     'fallback',
                 },
                 ['<C-d>'] = {
@@ -345,6 +310,7 @@ return {
                     end,
                     'fallback',
                 },
+                ['<C-k>'] = { 'show_signature', 'show_signature_documentation', 'hide_signature', 'fallback' },
                 ['<C-b>'] = { 'scroll_documentation_up', 'fallback' },
                 ['<C-f>'] = { 'scroll_documentation_down', 'fallback' },
                 ['<C-e>'] = { 'cancel', 'fallback' },

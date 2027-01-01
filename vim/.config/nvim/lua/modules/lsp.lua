@@ -120,10 +120,9 @@ return {
                     vim.keymap.set('n', '<Leader>td', vlb.type_definition, { buffer = buf, desc = 'Go to type definition' }) -- grt
                     vim.keymap.set('n', '<Leader>ti', vlb.typehierarchy, { buffer = buf, desc = 'Go to type hierarchy' })
 
-                    -- signature help / hover
+                    -- signature help / hover (see also the insert mode <C-k> mapping in lua/modules/cmp.lua)
                     vim.keymap.set('n', 'K', vlb.hover, { buffer = buf, desc = 'Symbol hover information' })
                     vim.keymap.set('n', '<C-k>', vlb.signature_help, { buffer = buf, desc = 'Display signature help' })
-                    vim.keymap.set('i', '<C-/>', vlb.signature_help, { buffer = buf, desc = 'Display signature help' })
 
                     -- formatting
                     if vim.fn.maparg('<Leader>f', 'n') == '' then
