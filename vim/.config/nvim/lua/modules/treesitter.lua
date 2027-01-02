@@ -80,9 +80,9 @@ return {
                         -- vim.bo[args.buf].syntax = 'on'
                     end
 
-                    -- set folding method (provided by nvim's treesitter)
+                    -- set folding method (provided by nvim's treesitter); ignore diff windows
                     local win = vim.api.nvim_get_current_win()
-                    if vim.wo[win][0].foldexpr == '0' then
+                    if vim.wo[win][0].foldexpr == '0' and not vim.wo[win].diff then
                         vim.wo[win][0].foldmethod = 'expr'
                         vim.wo[win][0].foldexpr = 'v:lua.vim.treesitter.foldexpr()'
                     end

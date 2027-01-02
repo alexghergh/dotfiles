@@ -2,6 +2,12 @@
     name = Alexandru Gherghescu
     email = alexghergh@gmail.com
     signingKey = alexghergh@gmail.com
+[sendemail]
+    smtpserver = smtp.mail.yahoo.com
+    smtpuser = gherghescu_alex1@yahoo.ro
+    smtpserverport = 587
+    smtpencryption = tls
+
 [commit]
     gpgsign = true
     template = ~/.config/git/git-commit-template
@@ -10,25 +16,6 @@
     pager = "less -+X -R"
     askPass = ksshaskpass
     excludesfile = ~/.config/git/git-ignore
-[sendemail]
-    smtpserver = smtp.mail.yahoo.com
-    smtpuser = gherghescu_alex1@yahoo.ro
-    smtpserverport = 587
-    smtpencryption = tls
-[merge]
-	tool = codediff
-[mergetool]
-	prompt = false
-[mergetool "vimdiff"]
-    cmd = nvim -d "$LOCAL" "$REMOTE"
-[mergetool "codediff"]
-	cmd = nvim \"$MERGED\" -c \"CodeDiff merge \\\"$MERGED\\\"\"
-[diff]
-	tool = codediff
-[difftool]
-	prompt = false
-[difftool "codediff"]
-	cmd = nvim \"$LOCAL\" \"$REMOTE\" +\"CodeDiff file $LOCAL $REMOTE\"
 [init]
     defaultBranch = main
 [filter "lfs"]
@@ -36,3 +23,17 @@
     smudge = git-lfs smudge -- %f
     process = git-lfs filter-process
     required = true
+
+# git mergetool
+[merge]
+	tool = nvimdiff # git's built-in neovim setup
+[mergetool]
+    prompt = false
+
+# git difftool
+[diff]
+	tool = vimdiff
+[difftool]
+    prompt = false
+[difftool "vimdiff"]
+    cmd = nvim -d "$LOCAL" "$REMOTE"

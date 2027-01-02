@@ -161,8 +161,8 @@ return {
                         })
                     end
 
-                    -- folding (overrides treesitter's folding method)
-                    if Client:supports_method('textDocument/foldingRange') then
+                    -- folding (overrides treesitter's folding method); ignore diff windows
+                    if Client:supports_method('textDocument/foldingRange') and not vim.wo[win].diff then
                         vim.wo[win][0].foldmethod = 'expr'
                         vim.wo[win][0].foldexpr = 'v:lua.vim.lsp.foldexpr()'
                     end
